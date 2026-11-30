@@ -1,0 +1,44 @@
+{
+	"name": "@hitori-chan/pi-tasks",
+	"version": "0.1.0",
+	"description": "Background tasks for pi: background bash, monitors, subagents, a live panel and /tasks",
+	"license": "MIT",
+	"type": "module",
+	"keywords": [
+		"pi-package",
+		"pi-extension",
+		"coding-agent"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/hitori-chan/pi-extensions.git",
+		"directory": "packages/tasks"
+	},
+	"homepage": "https://github.com/hitori-chan/pi-extensions/tree/main/packages/tasks#readme",
+	"bugs": "https://github.com/hitori-chan/pi-extensions/issues",
+	"files": [
+		"*.ts",
+		"!*.test.ts",
+		"CHANGELOG.md"
+	],
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"dependencies": {
+		"@hitori-chan/pi-settings": "^0.1.0"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-ai": "*",
+		"@earendil-works/pi-coding-agent": "*",
+		"@earendil-works/pi-tui": "*",
+		"typebox": "*"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"scripts": {
+		"prepublishOnly": "npm --prefix ../.. run check && node --test '*.test.ts'"
+	}
+}
