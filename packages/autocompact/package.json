@@ -1,0 +1,41 @@
+{
+	"name": "@hitori-chan/pi-autocompact",
+	"version": "0.1.0",
+	"description": "Choose when pi compacts the context, per model: /autocompact 200k",
+	"license": "MIT",
+	"type": "module",
+	"keywords": [
+		"pi-package",
+		"pi-extension",
+		"coding-agent"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/hitori-chan/pi-extensions.git",
+		"directory": "packages/autocompact"
+	},
+	"homepage": "https://github.com/hitori-chan/pi-extensions/tree/main/packages/autocompact#readme",
+	"bugs": "https://github.com/hitori-chan/pi-extensions/issues",
+	"files": [
+		"*.ts",
+		"!*.test.ts",
+		"CHANGELOG.md"
+	],
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"dependencies": {
+		"@hitori-chan/pi-settings": "^0.1.0"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"scripts": {
+		"prepublishOnly": "npm --prefix ../.. run check && node --test '*.test.ts'"
+	}
+}
