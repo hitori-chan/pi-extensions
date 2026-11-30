@@ -1,6 +1,6 @@
 {
 	"name": "@hitori-chan/pi-config",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "/config for pi: one settings menu for the @hitori-chan pi packages, saved in settings.json",
 	"license": "MIT",
 	"type": "module",
@@ -27,7 +27,7 @@
 		]
 	},
 	"dependencies": {
-		"@hitori-chan/pi-settings": "^0.1.0"
+		"@hitori-chan/pi-settings": "^0.2.0"
 	},
 	"peerDependencies": {
 		"@earendil-works/pi-coding-agent": "*",
