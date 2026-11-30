@@ -10,9 +10,6 @@ export const STATE_TYPE = "goal-state";
 export const MESSAGE_TYPE = "goal";
 export const MAX_CONDITION_CHARS = 4000;
 export const USAGE = "Usage: /goal <condition> | clear | resume";
-/** The tasks extension's channels for listing work in `/tasks` and stopping it there (plain data). */
-export const ITEM_EVENT = "tasks:item";
-export const ITEM_STOP_EVENT = "tasks:item-stop";
 
 export type Verdict = "met" | "not_met" | "impossible";
 
@@ -213,16 +210,10 @@ export function verdictLabel(verdict: Verdict): string {
 	return verdict === "not_met" ? "not met" : verdict;
 }
 
-/** The footer: `◎ /goal active (27m · 3 evals)`. */
-export function statusText(
-	state: "active" | "judging" | "waiting" | "held",
-	elapsedMs: number,
-	evaluations: number,
-	tasks = 0,
-): string {
+/** The footer's right end: `◎ /goal active (27m)`. */
+export function statusText(state: "active" | "judging" | "waiting" | "held", elapsedMs: number, tasks = 0): string {
 	const what = state === "waiting" ? `waiting on ${tasks} task${tasks === 1 ? "" : "s"}` : state;
-	const evals = evaluations ? ` · ${evaluations} eval${evaluations === 1 ? "" : "s"}` : "";
-	return `◎ /goal ${what} (${formatDuration(elapsedMs)}${evals})`;
+	return `◎ /goal ${what} (${formatDuration(elapsedMs)})`;
 }
 
 /** The readable part of a provider error: the JSON `message` when there is one. */

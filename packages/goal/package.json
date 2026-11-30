@@ -1,6 +1,6 @@
 {
 	"name": "@hitori-chan/pi-goal",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "/goal for pi: keep working until an independent evaluator judges the condition met",
 	"license": "MIT",
 	"type": "module",
@@ -27,7 +27,7 @@
 		]
 	},
 	"dependencies": {
-		"@hitori-chan/pi-settings": "^0.1.0"
+		"@hitori-chan/pi-settings": "^0.2.0"
 	},
 	"peerDependencies": {
 		"@earendil-works/pi-ai": "*",

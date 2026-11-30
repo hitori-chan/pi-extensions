@@ -438,7 +438,7 @@ describe("goal loop", () => {
 		const held = await h.settle();
 		assert.equal(held.continue, undefined);
 		assert.equal(held.entries.length, 2); // the verdict is still recorded
-		assert.match(h.status() ?? "", /^◎ \/goal held \(\d+s · 3 evals\)$/);
+		assert.match(h.status() ?? "", /^◎ \/goal held \(\d+s\)$/);
 		assert.equal(h.notes.length, 0); // announced only once the run settles…
 		await h.emit("agent_settled", { aborted: false });
 		assert.match(h.notes.at(-1)!, /^Goal held: 3 turns in a row/); // …after the verdict is on screen
@@ -468,7 +468,7 @@ describe("goal loop", () => {
 			await h.turn(1);
 			assert.equal((await h.settle()).continue, true, `evaluation ${i + 1}`);
 		}
-		assert.match(h.status() ?? "", /^◎ \/goal active \(\d+s · 60 evals\)$/);
+		assert.match(h.status() ?? "", /^◎ \/goal active \(\d+s\)$/);
 		await h.goal("");
 		assert.match(h.notes.at(-1)!, /\n60 evaluations ·/);
 	});
@@ -599,13 +599,31 @@ describe("goal loop", () => {
 		}
 	});
 
+	it("ticks the footer's time each second in the first minute, then every 30 s", async () => {
+		mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+		try {
+			await h.goal("tests pass");
+			assert.equal(h.status(), "◎ /goal active (0s)");
+			mock.timers.tick(5_000);
+			assert.equal(h.status(), "◎ /goal active (5s)");
+			mock.timers.tick(60_000);
+			assert.equal(h.status(), "◎ /goal active (1m)");
+			mock.timers.tick(150_000);
+			assert.equal(h.status(), "◎ /goal active (3m)");
+			await h.goal("clear");
+			assert.equal(h.status(), undefined);
+		} finally {
+			mock.timers.reset();
+		}
+	});
+
 	it("restarts nothing once the session shuts down", async () => {
 		await h.goal("tests pass");
-		const items: unknown[] = [];
-		h.events.on("tasks:item", (data: unknown) => void items.push(data));
 		await h.emit("session_shutdown");
+		const calls: unknown[] = [];
+		h.ctx.ui.setStatus = (...args: unknown[]) => void calls.push(args);
 		h.tasksRunning(0); // the tasks extension's own shutdown broadcasts after this one
-		assert.deepEqual(items, []); // no footer refresh, so no timer on the stale context
+		assert.deepEqual(calls, []); // no footer refresh, so no timer on the stale context
 	});
 
 	it("judges as a side request and counts the evaluator's tokens", async () => {
@@ -641,18 +659,10 @@ describe("goal loop", () => {
 		assert.deepEqual(reminder.options, { triggerTurn: false });
 	});
 
-	it("lists the goal in /tasks, where x clears it", async () => {
-		const items: any[] = [];
-		h.events.on("tasks:item", (item: unknown) => void items.push(item));
-		await h.goal("tests pass");
-		assert.deepEqual(
-			{ ...items.at(-1), startedAt: 0 },
-			{ key: "goal", icon: "◎", label: "tests pass", state: "active", startedAt: 0, stoppable: true },
-		);
-		h.events.emit("tasks:item-stop", { key: "goal" });
-		assert.deepEqual(items.at(-1), { key: "goal", remove: true });
-		assert.equal(h.branch.at(-1).data.status, "cleared");
-		assert.match(h.notes.at(-1)!, /^Goal cleared: tests pass/);
+	it("puts its status at the footer's right end", async () => {
+		const parts: unknown[] = [];
+		h.events.emit("footer:collect", (part: unknown) => void parts.push(part));
+		assert.deepEqual(parts, [{ right: ["goal"] }]);
 	});
 
 	it("/goal shows the tokens spent since the goal was set", async () => {
@@ -711,7 +721,7 @@ describe("goal loop", () => {
 		await h.settle();
 		assert.equal(h.judgeCalls[0].model.id, "small");
 		assert.equal(h.judgeCalls[0].options.reasoning, "low");
-		assert.match(h.status() ?? "", /^◎ \/goal active \(\d+s · 1 eval\)$/);
+		assert.match(h.status() ?? "", /^◎ \/goal active \(\d+s\)$/);
 
 		h.reply(h.verdict("not_met"));
 		h.ctx.getContextUsage = () => ({ tokens: 12_000 }); // + headroom > 16k window
@@ -936,8 +946,9 @@ describe("/config", () => {
 
 describe("formatting", () => {
 	it("footer, usage, and provider errors", () => {
-		assert.equal(statusText("active", 27 * 60_000, 0), "◎ /goal active (27m)");
-		assert.equal(statusText("waiting", 90_000, 3, 2), "◎ /goal waiting on 2 tasks (1m · 3 evals)");
+		assert.equal(statusText("active", 27 * 60_000), "◎ /goal active (27m)");
+		assert.equal(statusText("waiting", 90_000, 2), "◎ /goal waiting on 2 tasks (1m)");
+		assert.equal(statusText("held", 4 * 3_600_000, 0), "◎ /goal held (4h)");
 		assert.equal(usageText({ input: 1200, output: 80, cacheRead: 450_000, cost: 0.0412 }), "↑1.2k ↓80 R450k $0.04");
 		assert.equal(usageText({ input: 5, output: 1 }), "↑5 ↓1");
 		assert.equal(errorText('429 {"error":{"message":"Rate \\"limited\\""}}'), 'Rate "limited"');

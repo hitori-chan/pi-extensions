@@ -26,7 +26,15 @@ import type {
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Box, matchesKey, Text } from "@earendil-works/pi-tui";
-import { CONFIG_EVENT, type ConfigCollector, type ConfigItem, projectSetting } from "@hitori-chan/pi-settings";
+import {
+	CONFIG_EVENT,
+	type ConfigCollector,
+	type ConfigItem,
+	FOOTER_EVENT,
+	type FooterCollector,
+	installFooter,
+	projectSetting,
+} from "@hitori-chan/pi-settings";
 import { effectiveThinking, findModel, loadConfig, saveConfig } from "./config.ts";
 import {
 	addUsage,
@@ -41,8 +49,6 @@ import {
 	formatTokens,
 	type GoalConfig,
 	type GoalState,
-	ITEM_EVENT,
-	ITEM_STOP_EVENT,
 	type JudgeUsage,
 	judgePrompt,
 	MESSAGE_TYPE,
@@ -72,7 +78,7 @@ const JUDGE_PROMPT_TOKENS = 2048;
 const MAX_CHECKINS = 3;
 /** While background tasks run, judge at most this often, and only after tool use. */
 const TASK_JUDGE_INTERVAL_MS = 10 * 60_000;
-/** The footer's elapsed time. */
+/** The footer's elapsed time: seconds in the first minute, then minutes. */
 const STATUS_REFRESH_MS = 30_000;
 
 interface Details {
@@ -138,32 +144,24 @@ export default function (pi: ExtensionAPI) {
 
 	const sessionThinking = () => pi.getThinkingLevel() as Thinking;
 
-	/** `◎ /goal active (2m · 3 evals)` in the footer, and the goal's row in /tasks; `/goal` shows the rest. */
+	/** `◎ /goal active (2m)` at the footer's right end; `/goal` shows the rest. */
 	function showStatus(ctx: ExtensionContext) {
 		if (!goal) {
-			clearInterval(statusTimer);
+			clearTimeout(statusTimer);
 			statusTimer = undefined;
-			pi.events.emit(ITEM_EVENT, { key: "goal", remove: true });
 			if (ctx.hasUI) ctx.ui.setStatus("goal", undefined);
 			return;
 		}
-		const state = held ? "held" : judging ? "judging" : tasks.length ? "waiting" : "active";
-		const n = goal.evaluations;
-		const evals = n ? ` · ${n} eval${n === 1 ? "" : "s"}` : "";
-		const what = held ? `held: ${held}` : state === "waiting" ? `waiting on ${tasks.length} tasks` : state;
-		pi.events.emit(ITEM_EVENT, {
-			key: "goal",
-			icon: "◎",
-			label: goal.condition,
-			state: `${what}${evals}`,
-			startedAt: goal.startedAt,
-			stoppable: true,
-		});
 		if (!ctx.hasUI) return;
-		const text = statusText(state, Date.now() - goal.startedAt, n, tasks.length);
+		const state = held ? "held" : judging ? "judging" : tasks.length ? "waiting" : "active";
+		const text = statusText(state, Date.now() - goal.startedAt, tasks.length);
 		ctx.ui.setStatus("goal", ctx.ui.theme.fg(held ? "warning" : "accent", text));
 		if (!statusTimer) {
-			statusTimer = setInterval(() => session && showStatus(session), STATUS_REFRESH_MS);
+			const delay = Date.now() - goal.startedAt < 60_000 ? 1000 : STATUS_REFRESH_MS;
+			statusTimer = setTimeout(() => {
+				statusTimer = undefined;
+				if (session) showStatus(session);
+			}, delay);
 			statusTimer.unref?.();
 		}
 	}
@@ -416,14 +414,18 @@ export default function (pi: ExtensionAPI) {
 	// Lifecycle
 	// -------------------------------------------------------------------------
 
-	pi.on("session_start", (_event, ctx) => restore(ctx, true));
+	pi.on("session_start", (_event, ctx) => {
+		installFooter(pi, ctx);
+		restore(ctx, true);
+	});
+	pi.events.on(FOOTER_EVENT, (collect) => (collect as FooterCollector)({ right: ["goal"] }));
 	pi.on("session_shutdown", () => {
 		// Other extensions' shutdown handlers still run after this one (tasks
 		// broadcasts that nothing runs): with no session, nothing restarts a timer
 		// on the stale context.
 		session = undefined;
 		clearTimeout(checkinTimer);
-		clearInterval(statusTimer);
+		clearTimeout(statusTimer);
 		statusTimer = undefined;
 		tasks = [];
 	});
@@ -454,11 +456,6 @@ export default function (pi: ExtensionAPI) {
 			},
 			ctx.isIdle() ? { triggerTurn: false } : { deliverAs: "steer" },
 		);
-	});
-
-	// `x` on the goal's row in /tasks.
-	pi.events.on(ITEM_STOP_EVENT, (data) => {
-		if ((data as { key?: string })?.key === "goal" && session) clear(session);
 	});
 
 	pi.on("message_end", (event, ctx) => {
