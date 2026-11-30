@@ -192,7 +192,6 @@ describe("/autocompact", () => {
 	it("shows pi's default for the model", async () => {
 		const h = harness();
 		await h.emit("session_start");
-		assert.equal(h.status(), undefined); // pi's footer already shows the default
 		await h.run("");
 		assert.match(
 			h.last(),
@@ -208,7 +207,6 @@ describe("/autocompact", () => {
 		assert.equal(h.reloads(), 1);
 		assert.equal(h.last(), `Auto-compact at 100k for ${KEY}. Reloading to apply it.`);
 		await h.emit("session_start"); // after the reload
-		assert.equal(h.status(), "auto-compact 40k/100k");
 		await h.run("status");
 		assert.match(
 			h.last(),
@@ -285,14 +283,14 @@ describe("/autocompact", () => {
 		assert.match(big.last(), /^Compaction left 150k of the 180k threshold .*, so it will run again soon\. What each compaction keeps takes over half of this model's context window\.$/);
 	});
 
-	it("warns near the threshold in the footer", async () => {
+	it("stays out of the footer; /autocompact shows the context", async () => {
 		writeFileSync(SETTINGS_FILE, JSON.stringify({ compaction: { modelOverrides: { [KEY]: { reserveTokens: 150_000 } } } }));
 		const h = harness({ tokens: 46_000 });
-		const colors: string[] = [];
-		h.ctx.ui.theme.fg = (c: string, t: string) => (colors.push(c), t);
 		await h.emit("session_start");
-		assert.equal(h.status(), "auto-compact 46k/50k");
-		assert.deepEqual(colors, ["warning"]);
+		await h.emit("turn_end");
+		await h.run("");
+		assert.equal(h.status(), undefined);
+		assert.match(h.last(), /\nContext: 46k, 4\.0k before compaction\n/);
 	});
 
 	it("says in the status when compaction would leave too little room", async () => {

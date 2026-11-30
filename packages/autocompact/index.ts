@@ -67,18 +67,6 @@ export default function (pi: ExtensionAPI) {
 		return `at ${formatTokens(at)} (${pct}% of ${formatTokens(window)})${r.perModel ? "" : ", pi's default"}, keeping the last ${formatTokens(r.keepRecent)}`;
 	}
 
-	/** `auto-compact 143k/200k` in the footer when a model threshold is set; pi's footer covers the default. */
-	function showStatus(ctx: ExtensionContext) {
-		session = ctx;
-		if (!ctx.hasUI) return;
-		const r = live(ctx);
-		if (!r.enabled || !r.perModel || !(windowOf(ctx) > 0)) return ctx.ui.setStatus("autocompact", undefined);
-		const at = thresholdOf(ctx, r);
-		const used = ctx.getContextUsage()?.tokens ?? 0;
-		const color = used >= at * 0.9 ? "warning" : "muted";
-		ctx.ui.setStatus("autocompact", ctx.ui.theme.fg(color, `auto-compact ${formatTokens(used)}/${formatTokens(at)}`));
-	}
-
 	/** Save a threshold for the current model with what compaction keeps; an error if it cannot work. */
 	function setThreshold(ctx: ExtensionContext, key: string, tokens: number): Plan | { error: string } {
 		const disk = saved(ctx);
@@ -263,18 +251,15 @@ export default function (pi: ExtensionAPI) {
 	pi.events.on("tasks:running", (list) => {
 		running = Array.isArray(list) ? list.length : 0;
 	});
-	pi.on("session_start", (_event, ctx) => showStatus(ctx));
-	pi.on("model_select", (_event, ctx) => showStatus(ctx));
+	pi.on("session_start", (_event, ctx) => {
+		session = ctx;
+	});
 	pi.on("turn_end", (_event, ctx) => {
-		showStatus(ctx);
 		if (compacted) checkRoom(ctx);
 	});
-	pi.on("agent_settled", (_event, ctx) => showStatus(ctx));
-	pi.on("session_compact", (_event, ctx) => {
+	pi.on("session_compact", () => {
 		compacted = true;
-		showStatus(ctx);
 	});
-	pi.on("session_tree", (_event, ctx) => showStatus(ctx));
 	pi.on("session_shutdown", () => {
 		session = undefined;
 		compacted = false;
