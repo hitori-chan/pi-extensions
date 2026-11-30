@@ -1,7 +1,7 @@
 {
 	"name": "@hitori-chan/pi-settings",
-	"version": "0.1.0",
-	"description": "Shared settings.json helpers and the /config protocol for the @hitori-chan pi packages",
+	"version": "0.2.0",
+	"description": "Shared settings.json helpers, the /config protocol and the footer for the @hitori-chan pi packages",
 	"license": "MIT",
 	"type": "module",
 	"keywords": [
@@ -18,10 +18,12 @@
 	"exports": "./index.ts",
 	"files": [
 		"*.ts",
-		"!*.test.ts"
+		"!*.test.ts",
+		"CHANGELOG.md"
 	],
 	"peerDependencies": {
-		"@earendil-works/pi-coding-agent": "*"
+		"@earendil-works/pi-coding-agent": "*",
+		"@earendil-works/pi-tui": "*"
 	},
 	"publishConfig": {
 		"access": "public"

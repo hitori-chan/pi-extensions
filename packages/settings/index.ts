@@ -8,7 +8,8 @@
  *   (`goal`, `tasks`). pi keeps unknown keys and merges project settings over
  *   global ones, so `pi.getSettings()` reads them. pi loads the files at start
  *   and on `/reload` only, so a writer keeps its own copy current.
- * - `/config` collects its sections from every extension over `pi.events`.
+ * - `/config` collects its sections from every extension over `pi.events`,
+ *   and the footer (footer.ts) its parts.
  */
 
 import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from "node:fs";
@@ -166,3 +167,5 @@ export interface ConfigSection {
 }
 
 export type ConfigCollector = (section: ConfigSection) => void;
+
+export { FOOTER_EVENT, type FooterCollector, type FooterPart, installFooter } from "./footer.ts";
