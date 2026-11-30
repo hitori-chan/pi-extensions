@@ -1,0 +1,32 @@
+{
+	"name": "@hitori-chan/pi-settings",
+	"version": "0.1.0",
+	"description": "Shared settings.json helpers and the /config protocol for the @hitori-chan pi packages",
+	"license": "MIT",
+	"type": "module",
+	"keywords": [
+		"pi",
+		"pi-coding-agent"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/hitori-chan/pi-extensions.git",
+		"directory": "packages/settings"
+	},
+	"homepage": "https://github.com/hitori-chan/pi-extensions/tree/main/packages/settings#readme",
+	"bugs": "https://github.com/hitori-chan/pi-extensions/issues",
+	"exports": "./index.ts",
+	"files": [
+		"*.ts",
+		"!*.test.ts"
+	],
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"scripts": {
+		"prepublishOnly": "npm --prefix ../.. run check"
+	}
+}
