@@ -16,7 +16,7 @@ export const FOOTER_EVENT = "footer:collect";
 export interface FooterPart {
 	/** Keys of `ctx.ui.setStatus` texts drawn at the right end of the status line. */
 	right?: string[];
-	/** Lines under the status line, after a blank one. */
+	/** Lines under the status line. */
 	rows?: (width: number, theme: Theme) => string[];
 }
 
@@ -94,7 +94,7 @@ function footer(pi: ExtensionAPI, ctx: ExtensionContext, theme: Theme, data: Foo
 			if (left.length || right.length) lines.push(spread(left.join(sep), right.join(sep), width, theme));
 
 			const rows = parts.flatMap((p) => p.rows?.(width, theme) ?? []);
-			if (rows.length) lines.push("", ...rows.map((row) => truncateToWidth(row, width)));
+			lines.push(...rows.map((row) => truncateToWidth(row, width)));
 			return lines;
 		},
 		invalidate: () => native.invalidate(),

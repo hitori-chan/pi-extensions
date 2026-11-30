@@ -75,8 +75,8 @@ describe("footer", () => {
 		]);
 		const status = plain(lines[2]);
 		assert.equal(status, `mcp: 3 servers • 2 shells • 1 monitor${" ".repeat(96 - 37 - 19)}◎ /goal active (4h)`);
-		assert.deepEqual(lines.slice(3, 5).map(plain), ["", "○ general-purpose  Scan the repo"]);
-		assert.equal(lines.length, 6);
+		assert.equal(plain(lines[3]), "○ general-purpose  Scan the repo");
+		assert.equal(lines.length, 5);
 		assert.ok(lines.every((l) => visibleWidth(l) <= 96));
 		h.redraw();
 		assert.equal(h.renders(), 1);

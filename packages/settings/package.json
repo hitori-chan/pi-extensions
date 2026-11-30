@@ -1,6 +1,6 @@
 {
 	"name": "@hitori-chan/pi-settings",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"description": "Shared settings.json helpers, the /config protocol and the footer for the @hitori-chan pi packages",
 	"license": "MIT",
 	"type": "module",
