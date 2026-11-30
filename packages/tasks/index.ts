@@ -10,9 +10,9 @@
  *   foreground or as a task, and continues a finished one with `resume`.
  * - A message reports each task's end (and each batch of monitor events) and
  *   starts a turn if the agent is idle.
- * - `task_stop` stops a task; `/tasks` lists them, with other extensions'
- *   work (the goal) next to them.
- * - A panel below the editor shows what runs in the background, live.
+ * - `task_stop` stops a task; `/tasks` lists them.
+ * - The footer counts background commands and monitors, and lists subagents
+ *   under its status line, live.
  *
  * Commands run through pi's own bash tool (environment, truncation,
  * rendering); only the process underneath is ours, so it can outlive the call
@@ -56,8 +56,6 @@ import {
 	clip,
 	formatDuration,
 	formatTokens,
-	ITEM_EVENT,
-	ITEM_STOP_EVENT,
 	LineSplitter,
 	Log,
 	MESSAGE_TYPE,
@@ -67,11 +65,19 @@ import {
 	plural,
 	RUNNING_EVENT,
 	type RunningTask,
-	type TaskItem,
 	type TaskNotice,
 } from "./core.ts";
 import { type Proc, start } from "./process.ts";
-import { CONFIG_EVENT, type ConfigCollector, projectSetting, readSection, setSetting } from "@hitori-chan/pi-settings";
+import {
+	CONFIG_EVENT,
+	type ConfigCollector,
+	FOOTER_EVENT,
+	type FooterCollector,
+	installFooter,
+	projectSetting,
+	readSection,
+	setSetting,
+} from "@hitori-chan/pi-settings";
 
 /** Background tasks in print/JSON runs: default time limit, and the most `timeout` can raise it to (seconds). */
 const HEADLESS_LIMIT_S = 600;
@@ -87,10 +93,10 @@ const MAX_EVENTS_PER_MINUTE = 30;
 const MAX_EVENT_LINES = 50;
 /** An agent's report beyond this goes to its transcript only. */
 const MAX_REPORT_CHARS = 20_000;
-/** Rows in the panel below the editor; the rest are counted. */
-const PANEL_ROWS = 5;
-/** A finished background task stays in the panel this long. */
-const PANEL_LINGER_MS = 30_000;
+/** Agent rows under the footer; the rest are counted. */
+const AGENT_ROWS = 5;
+/** A finished agent keeps its row this long. */
+const ROW_LINGER_MS = 30_000;
 const STOPPED = "was stopped";
 const STOPPED_BY_USER = "was stopped by the user";
 
@@ -212,8 +218,6 @@ export default function (pi: ExtensionAPI) {
 	const foreground = new Set<Job>();
 	/** Every agent run this session, by ID, for `resume`. */
 	const agentRuns = new Map<string, Job>();
-	/** Other extensions' entries in /tasks. */
-	const items = new Map<string, TaskItem>();
 	/** Set while a headless run waits at its final settle: gets a notice, `undefined` on a change, `null` when the session ends. */
 	let waiter: ((notice: TaskNotice | null | undefined) => void) | undefined;
 	let ui: ExtensionUIContext | undefined;
@@ -223,14 +227,12 @@ export default function (pi: ExtensionAPI) {
 	let hintTimer: NodeJS.Timeout | undefined;
 	let hinted = false;
 	let agentDefs: AgentDef[] = [];
-	/** The live panel below the editor (settings.json `tasks.panel`, default on). */
-	let panelOn = true;
+	/** Agent rows under the footer (settings.json `tasks.panel`, default on). */
+	let rowsOn = true;
 	/** The session's cwd and trust, for settings a trusted project overrides. */
 	let projectCtx: { cwd: string; isProjectTrusted?(): boolean } | undefined;
-	let panelTui: TUI | undefined;
-	let panelTimer: NodeJS.Timeout | undefined;
-	/** Last output line per task, read again only when its log grows. */
-	const tails = new Map<string, { size: number; line: string }>();
+	let redraw = () => {};
+	let rowsTimer: NodeJS.Timeout | undefined;
 
 	const running = () => [...jobs.values()].filter((job) => !job.end);
 	const label = (job: Job) =>
@@ -244,49 +246,82 @@ export default function (pi: ExtensionAPI) {
 			startedAt: job.startedAt,
 		}));
 		pi.events.emit(RUNNING_EVENT, tasks);
-		const n = tasks.length;
-		ui?.setStatus("tasks", n ? ui.theme.fg("accent", plural(n, "background task")) : undefined);
-		refreshPanel();
+		showStatus();
+		refreshRows();
 	}
 
 	// -------------------------------------------------------------------------
-	// The panel below the editor
+	// The footer: counts on its status line, agents under it
 	// -------------------------------------------------------------------------
 
-	/** Background tasks for the panel: running ones, then ones that ended in the last 30 s. */
-	function panelJobs(now = Date.now()): Job[] {
-		const all = [...jobs.values()].filter((j) => j.background);
+	/** `2 shells • 1 monitor`, and agents when their rows are off. */
+	function showStatus() {
+		if (!ui) return;
+		const live = running().filter((job) => job.background);
+		const count = (kind: Kind, noun: string) => {
+			const n = live.filter((job) => job.kind === kind).length;
+			return n ? plural(n, noun) : "";
+		};
+		const parts = [count("bash", "shell"), count("monitor", "monitor"), rowsOn ? "" : count("agent", "agent")].filter(Boolean);
+		const theme = ui.theme;
+		ui.setStatus("tasks", parts.length ? parts.map((p) => theme.fg("accent", p)).join(theme.fg("dim", " • ")) : undefined);
+	}
+
+	/** Agents for their rows: running ones, then ones that ended in the last 30 s. */
+	function rowAgents(now = Date.now()): Job[] {
+		const all = [...agentRuns.values()];
 		return [
 			...all.filter((j) => !j.end),
-			...all.filter((j) => j.end && now - j.end.at < PANEL_LINGER_MS),
+			...all.filter((j) => j.end && now - j.end.at < ROW_LINGER_MS),
 		];
 	}
 
-	/** Show the panel while there is something in it; a timer keeps elapsed times current. */
-	function refreshPanel() {
-		if (!ui) return;
-		const show = panelOn && panelJobs().length > 0;
-		if (show && !panelTimer) {
-			ui.setWidget(
-				"tasks",
-				(tui, theme) => {
-					panelTui = tui;
-					return { render: (width: number) => renderPanel(width, theme), invalidate() {} };
-				},
-				{ placement: "belowEditor" },
-			);
-			panelTimer = setInterval(() => {
-				if (!panelJobs().length) refreshPanel();
-				else panelTui?.requestRender();
+	/** Redraw while there are rows; a timer keeps their elapsed times current. */
+	function refreshRows() {
+		const show = !!ui && rowsOn && rowAgents().length > 0;
+		if (show && !rowsTimer) {
+			rowsTimer = setInterval(() => {
+				if (!rowAgents().length) refreshRows();
+				redraw();
 			}, 1000);
-			panelTimer.unref?.();
-		} else if (!show && panelTimer) {
-			clearInterval(panelTimer);
-			panelTimer = undefined;
-			panelTui = undefined;
-			ui.setWidget("tasks", undefined);
-		} else panelTui?.requestRender();
+			rowsTimer.unref?.();
+		} else if (!show && rowsTimer) {
+			clearInterval(rowsTimer);
+			rowsTimer = undefined;
+		}
+		redraw();
 	}
+
+	/** `○ general-purpose  Scan the repo                     12s · ↓ 1.2k tokens` */
+	function agentRow(job: Job, width: number, theme: Theme, now: number): string {
+		const a = job.agent!;
+		const marker = job.end ? icon(job.end, theme) : theme.fg("accent", "○");
+		const ms = (job.end?.at ?? now) - job.startedAt;
+		const tokens = a.run.usage.input + a.run.usage.cacheWrite + a.run.usage.output;
+		const left = `${marker} ${theme.fg("muted", a.name ?? "general-purpose")}  ${job.description ?? ""}`;
+		const right = theme.fg("dim", `${formatDuration(ms)} · ↓ ${formatTokens(tokens)} tokens`);
+		const fitted = truncateToWidth(left, Math.max(12, width - visibleWidth(right) - 2));
+		const gap = Math.max(1, width - visibleWidth(fitted) - visibleWidth(right));
+		return truncateToWidth(`${fitted}${" ".repeat(gap)}${right}`, width);
+	}
+
+	function agentRows(width: number, theme: Theme): string[] {
+		if (!rowsOn) return [];
+		const now = Date.now();
+		const list = rowAgents(now);
+		const lines = list.slice(0, AGENT_ROWS).map((job) => agentRow(job, width, theme, now));
+		if (list.length > AGENT_ROWS) lines.push(theme.fg("dim", `… ${list.length - AGENT_ROWS} more · /tasks`));
+		return lines;
+	}
+
+	pi.events.on(FOOTER_EVENT, (collect) => (collect as FooterCollector)({ rows: agentRows }));
+
+	// -------------------------------------------------------------------------
+	// Rows in /tasks
+	// -------------------------------------------------------------------------
+
+	/** Last output line per task, read again only when its log grows. */
+	const tails = new Map<string, { size: number; line: string }>();
 
 	function tailLine(job: Job): string {
 		const cached = tails.get(job.id);
@@ -296,8 +331,8 @@ export default function (pi: ExtensionAPI) {
 		return line;
 	}
 
-	/** `○ agent    Scan the repo · read src/a.ts                 12s · ↑1.2k ↓40` */
-	function panelRow(job: Job, width: number, theme: Theme, now: number, prefix = "  ", id = false): string {
+	/** `› ○ bash    a1b2c3 npm run dev · ready on :5173                  4m 12s` */
+	function taskRow(job: Job, width: number, theme: Theme, now: number, prefix: string): string {
 		const dim = (t: string) => theme.fg("dim", t);
 		const marker = job.end ? icon(job.end, theme) : theme.fg("accent", "○");
 		const ms = (job.end?.at ?? now) - job.startedAt;
@@ -316,21 +351,11 @@ export default function (pi: ExtensionAPI) {
 			main = clip(job.command, 120);
 			detail = job.end ? job.end.outcome : tailLine(job);
 		}
-		const name = id ? `${dim(job.id)} ${main}` : main;
-		const left = `${prefix}${marker} ${theme.fg("muted", job.kind.padEnd(7))} ${name}${detail ? dim(` · ${detail}`) : ""}`;
+		const left = `${prefix}${marker} ${theme.fg("muted", job.kind.padEnd(7))} ${dim(job.id)} ${main}${detail ? dim(` · ${detail}`) : ""}`;
 		const right = dim(stats);
 		const fitted = truncateToWidth(left, Math.max(12, width - visibleWidth(right) - 2));
 		const gap = Math.max(1, width - visibleWidth(fitted) - visibleWidth(right));
 		return truncateToWidth(`${fitted}${" ".repeat(gap)}${right}`, width);
-	}
-
-	function renderPanel(width: number, theme: Theme): string[] {
-		const now = Date.now();
-		const list = panelJobs(now);
-		const lines = list.slice(0, PANEL_ROWS).map((job) => panelRow(job, width, theme, now));
-		if (list.length > PANEL_ROWS)
-			lines.push(truncateToWidth(theme.fg("dim", `  … ${list.length - PANEL_ROWS} more · /tasks`), width));
-		return lines;
 	}
 
 	/** After a foreground command runs a while, the working line mentions Ctrl+B. */
@@ -421,6 +446,7 @@ export default function (pi: ExtensionAPI) {
 		// A monitor's last lines arrive with its exit, in one notification.
 		const lines = job.monitor ? lastLines(job) : undefined;
 		job.log.close();
+		if (job.agent) refreshRows();
 		// Foreground, or a task of a session that has ended (its tasks were cleared).
 		if (jobs.get(job.id) !== job) return;
 		update();
@@ -715,6 +741,7 @@ export default function (pi: ExtensionAPI) {
 			(err) => finish(job, false, `failed to start: ${err instanceof Error ? err.message : err}`),
 		);
 		agentRuns.set(id, job);
+		refreshRows();
 		return job;
 	}
 
@@ -985,19 +1012,13 @@ export default function (pi: ExtensionAPI) {
 		for (const job of [...foreground, ...running()]) job.proc.kill();
 	};
 
-	pi.events.on(ITEM_EVENT, (data) => {
-		const item = data as TaskItem;
-		if (!item || typeof item.key !== "string") return;
-		if (item.remove) items.delete(item.key);
-		else items.set(item.key, item);
-	});
-
 	pi.on("session_start", (_event, ctx) => {
 		ui = ctx.hasUI ? ctx.ui : undefined;
 		projectCtx = ctx;
 		const config = readSection("tasks", ctx);
-		panelOn = config.value?.panel !== false;
+		rowsOn = config.value?.panel !== false;
 		if (config.error) ui?.notify(`tasks: ${config.error}`, "warning");
+		redraw = installFooter(pi, ctx);
 		headless = ctx.mode === "print" || ctx.mode === "json";
 		dir = join(tmpdir(), `pi-tasks-${process.getuid?.() ?? 0}`, ctx.sessionManager.getSessionId());
 		process.off("exit", killAll);
@@ -1021,11 +1042,10 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		pi.events.emit(RUNNING_EVENT, []);
 		ui?.setStatus("tasks", undefined);
-		clearInterval(panelTimer);
-		panelTimer = undefined;
-		panelTui = undefined;
+		clearInterval(rowsTimer);
+		rowsTimer = undefined;
+		redraw = () => {};
 		tails.clear();
-		ui?.setWidget("tasks", undefined);
 		if (hinted) ui?.setWorkingMessage();
 		hinted = false;
 		for (const job of [...foreground, ...running()]) stop(job);
@@ -1069,15 +1089,16 @@ export default function (pi: ExtensionAPI) {
 			items: () => [
 				{
 					id: "panel",
-					label: "Live panel",
-					description: "Show running background tasks and agents below the editor (settings.json tasks.panel).",
-					value: panelOn ? "on" : "off",
+					label: "Agent rows",
+					description: "List running subagents under the status line; off counts them there instead (settings.json tasks.panel).",
+					value: rowsOn ? "on" : "off",
 					values: ["on", "off"],
 					set: (v) => {
 						setSetting("tasks", "panel", v === "on" ? undefined : false);
 						const project = projectSetting(["tasks", "panel"], projectCtx);
-						panelOn = project && projectCtx ? readSection("tasks", projectCtx).value?.panel !== false : v === "on";
-						refreshPanel();
+						rowsOn = project && projectCtx ? readSection("tasks", projectCtx).value?.panel !== false : v === "on";
+						showStatus();
+						refreshRows();
 						if (project) return `Saved to settings.json, but ${project} sets tasks.panel for this project, and that wins here.`;
 					},
 				},
@@ -1092,16 +1113,13 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("tasks", {
 		description: "List background tasks, monitors and agents, view their output, stop them",
 		handler: async (_args, ctx) => {
-			if (!jobs.size && !items.size) return ctx.ui.notify("No background tasks.", "info");
+			if (!jobs.size) return ctx.ui.notify("No background tasks.", "info");
 			if (ctx.mode !== "tui") {
-				const lines = [
-					...[...items.values()].map((item) => `${item.icon} ${item.label} · ${item.state}`),
-					...[...jobs.values()].map((job) => {
-						const state = job.end ? job.end.outcome : "running";
-						const ms = (job.end?.at ?? Date.now()) - job.startedAt;
-						return `${job.id} ${state} · ${formatDuration(ms)} · ${oneLine(label(job), 80)}`;
-					}),
-				];
+				const lines = [...jobs.values()].map((job) => {
+					const state = job.end ? job.end.outcome : "running";
+					const ms = (job.end?.at ?? Date.now()) - job.startedAt;
+					return `${job.id} ${state} · ${formatDuration(ms)} · ${oneLine(label(job), 80)}`;
+				});
 				return ctx.ui.notify(lines.join("\n"), "info");
 			}
 			await ctx.ui.custom<void>((tui, theme, keybindings, done) => tasksView(tui, theme, keybindings, done));
@@ -1114,8 +1132,6 @@ export default function (pi: ExtensionAPI) {
 		const stopped = end.outcome.startsWith(STOPPED) || end.outcome.startsWith("reached");
 		return stopped ? theme.fg("muted", "■") : theme.fg("error", "✗");
 	}
-
-	type Row = { item: TaskItem; job?: undefined } | { job: Job; item?: undefined };
 
 	function tasksView(
 		tui: TUI,
@@ -1134,10 +1150,7 @@ export default function (pi: ExtensionAPI) {
 		let scroll = 0;
 		let page = 10;
 		let cache: { id: string; size: number; lines: string[]; partial: boolean } | undefined;
-		const rows = (): Row[] => [
-			...[...items.values()].map((item) => ({ item })),
-			...[...jobs.values()].reverse().map((job) => ({ job })),
-		];
+		const rows = () => [...jobs.values()].reverse();
 		const outputOf = (job: Job) => {
 			if (cache?.id !== job.id || cache.size !== job.log.size)
 				cache = { id: job.id, size: job.log.size, ...job.log.lines() };
@@ -1155,25 +1168,14 @@ export default function (pi: ExtensionAPI) {
 					fit(`${theme.fg("accent", theme.bold("Background tasks"))}${dim(` · ${active} running · ${jobs.size - active} ended`)}`),
 					"",
 				];
-				all.forEach((row, i) => {
-					const pointer = i === selected ? theme.fg("accent", "› ") : "  ";
-					if (row.item) {
-						const it = row.item;
-						const name = (it.key.split(":")[0] ?? it.key).padEnd(7);
-						const left = `${pointer}${theme.fg("accent", it.icon)} ${theme.fg("muted", name)} ${oneLine(it.label, 200)}${dim(` · ${it.state}`)}`;
-						const right = it.startedAt ? dim(formatDuration(now - it.startedAt)) : "";
-						const fitted = truncateToWidth(left, Math.max(12, width - visibleWidth(right) - 2));
-						lines.push(fit(`${fitted}${" ".repeat(Math.max(1, width - visibleWidth(fitted) - visibleWidth(right)))}${right}`));
-						return;
-					}
-					lines.push(panelRow(row.job, width, theme, now, pointer, true));
+				all.forEach((job, i) => {
+					lines.push(taskRow(job, width, theme, now, i === selected ? theme.fg("accent", "› ") : "  "));
 				});
-				const row = all[selected];
+				const job = all[selected];
 				const rowsAvailable = (tui as { terminal?: { rows?: number } }).terminal?.rows ?? 40;
 				page = Math.max(6, Math.min(40, rowsAvailable - lines.length - 8));
 				let help = "↑↓ select · esc close";
-				if (row?.job) {
-					const job = row.job;
+				if (job) {
 					const out = outputOf(job);
 					const n = out.lines.length;
 					scroll = Math.max(0, Math.min(scroll, n - page));
@@ -1189,11 +1191,6 @@ export default function (pi: ExtensionAPI) {
 							: `${n - scroll - window.length + 1}–${n - scroll} of ${n}${out.partial ? "+" : ""} lines`;
 					lines.push(fit(dim(`  ${job.log.path} · ${where}`)));
 					help = `↑↓ select · pgup/pgdn scroll${scroll ? " · end follow" : ""}${job.end ? "" : " · x stop"} · esc close`;
-				} else if (row?.item) {
-					const it = row.item;
-					lines.push("", fit(dim(`── ${it.key} `)));
-					lines.push(fit(`  ${oneLine(it.label, 1000)}`));
-					help = `↑↓ select${it.stoppable ? " · x stop" : ""} · esc close`;
 				}
 				lines.push("", fit(dim(`  ${help}`)));
 				return lines;
@@ -1203,9 +1200,9 @@ export default function (pi: ExtensionAPI) {
 			},
 			handleInput(data: string) {
 				const all = rows();
-				const row = all[selected];
+				const job = all[selected];
 				if (keys.matches(data, "tui.select.cancel")) return close();
-				if (!all.length) return; // the last row was removed (the goal cleared)
+				if (!all.length) return;
 				if (keys.matches(data, "tui.select.up")) {
 					selected = (selected - 1 + all.length) % all.length;
 					scroll = 0;
@@ -1215,8 +1212,7 @@ export default function (pi: ExtensionAPI) {
 				} else if (keys.matches(data, "tui.select.pageUp")) scroll += page;
 				else if (keys.matches(data, "tui.select.pageDown")) scroll = Math.max(0, scroll - page);
 				else if (matchesKey(data, "end")) scroll = 0;
-				else if (data === "x" && row?.job) stop(row.job, STOPPED_BY_USER);
-				else if (data === "x" && row?.item?.stoppable) pi.events.emit(ITEM_STOP_EVENT, { key: row.item.key });
+				else if (data === "x" && job) stop(job, STOPPED_BY_USER);
 				tui.requestRender();
 			},
 			dispose: () => clearInterval(timer),

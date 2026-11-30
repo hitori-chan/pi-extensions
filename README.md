@@ -5,7 +5,7 @@ Extensions for [pi](https://github.com/earendil-works/pi).
 | Package                                | Description                                                                 |
 | -------------------------------------- | --------------------------------------------------------------------------- |
 | [pi-goal](packages/goal)               | `/goal <condition>`: work until an evaluator model judges the condition met |
-| [pi-tasks](packages/tasks)             | Background `bash`, monitors and subagents, with a live panel and `/tasks`   |
+| [pi-tasks](packages/tasks)             | Background `bash`, monitors and subagents, live in the footer and `/tasks`  |
 | [pi-autocompact](packages/autocompact) | `/autocompact 200k`: when pi compacts, per model                            |
 | [pi-config](packages/config)           | `/config`: one menu for the settings of the above                           |
 

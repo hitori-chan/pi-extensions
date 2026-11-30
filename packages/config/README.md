@@ -13,7 +13,7 @@ pi install npm:@hitori-chan/pi-config
   Goal · Evaluator thinking      session
   Goal · Stall limit             3
   Goal · Check-ins               30m
-  Background tasks · Live panel  on
+  Background tasks · Agent rows  on
   Auto-compact · Enabled         on
 ```
 

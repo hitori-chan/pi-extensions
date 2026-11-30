@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, visibleWidth } from "@earendil-works/pi-tui";
-import { clean, clip, ITEM_EVENT, ITEM_STOP_EVENT, LineSplitter, Log, MESSAGE_TYPE, noticeText, optionalArg, RUNNING_EVENT } from "./core.ts";
+import { clean, clip, LineSplitter, Log, MESSAGE_TYPE, noticeText, optionalArg, RUNNING_EVENT } from "./core.ts";
 import { lastText, type Stub, startStub } from "../../test/stub.ts";
-import { CONFIG_EVENT } from "@hitori-chan/pi-settings";
+import { CONFIG_EVENT, FOOTER_EVENT } from "@hitori-chan/pi-settings";
 import { AgentRun } from "./agent.ts";
 import tasksExtension from "./index.ts";
 
@@ -190,8 +190,7 @@ function harness(mode = "tui") {
 	let working: string | undefined;
 	let input: ((data: string) => any) | undefined;
 	let view: any;
-	/** The panel below the editor, as setWidget received it. */
-	let panel: { component: any; options: any } | undefined;
+	let footers = 0;
 	const pi: any = {
 		on: (name: string, h: Handler) => void handlers.set(name, [...(handlers.get(name) ?? []), h]),
 		registerTool: (t: any) => void tools.set(t.name, t),
@@ -226,9 +225,7 @@ function harness(mode = "tui") {
 			theme,
 			setStatus: (_k: string, t?: string) => void (status = t),
 			setWorkingMessage: (t?: string) => void (working = t),
-			setWidget: (_k: string, factory: any, options: any) => {
-				panel = factory ? { component: factory({ requestRender: () => {} }, theme), options } : undefined;
-			},
+			setFooter: () => void footers++,
 			onTerminalInput: (h: any) => {
 				input = h;
 				return () => (input = undefined);
@@ -268,9 +265,14 @@ function harness(mode = "tui") {
 		key: (data: string) => input?.(data),
 		tasks: () => commands.get("tasks").handler("", ctx),
 		view: () => view,
-		/** The panel's lines at a width, or undefined when it is hidden. */
-		panel: (width = 100) => panel?.component.render(width) as string[] | undefined,
-		panelOptions: () => panel?.options,
+		/** Footer installs. */
+		footers: () => footers,
+		/** The rows this extension adds under the footer's status line. */
+		rows: (width = 100) => {
+			const parts: any[] = [];
+			pi.events.emit(FOOTER_EVENT, (part: any) => void parts.push(part));
+			return parts.flatMap((part) => part.rows?.(width, theme) ?? []) as string[];
+		},
 		/** This extension's /config section. */
 		configSection: () => {
 			const sections: any[] = [];
@@ -316,7 +318,7 @@ describe("tasks", () => {
 		const id = h.idOf(r);
 		assert.match(h.text(r), new RegExp(`^Running in the background as task ${id}\\. Output: .*${id}\\.log$`));
 		assert.equal(r.structuredContent.task_id, id);
-		assert.equal(h.status(), "1 background task");
+		assert.equal(h.status(), "1 shell");
 		assert.deepEqual(
 			h.broadcasts.at(-1)!.map((t) => [t.id, t.label]),
 			[[id, "echo start; sleep 1; echo done; exit 2"]],
@@ -447,48 +449,18 @@ describe("tasks", () => {
 		assert.equal(h.sent.filter((s) => s.message.details.kind === "event").length, 30);
 	});
 
-	it("shows background tasks in a panel below the editor while they run, and briefly after", async () => {
-		assert.equal(h.panel(), undefined);
-		await h.bash({ command: "echo working; sleep 30", run_in_background: true });
+	it("counts background commands and monitors on the footer's status line, never in rows", async () => {
+		assert.equal(h.footers(), 1);
+		await h.bash({ command: "sleep 30", run_in_background: true });
+		await h.bash({ command: "sleep 30", run_in_background: true });
 		await h.monitor({ command: "sleep 30", description: "watch it" });
-		await h.bash({ command: "echo short; exit 1", run_in_background: true });
-		assert.deepEqual(h.panelOptions(), { placement: "belowEditor" });
-		await waitFor(() => h.panel()!.some((l) => l.includes("· working")));
-		const rows = await waitFor(() => {
-			const lines = h.panel()!;
-			return lines.some((l) => l.includes("exited with code 1")) && lines;
-		});
-		assert.match(rows[0], /^ {2}○ bash {4}echo working; sleep 30 · working\s+\d+s$/);
-		assert.match(rows[1], /^ {2}○ monitor watch it · 0 events\s+\d+s$/);
-		assert.match(rows[2], /^ {2}✗ bash {4}echo short; exit 1 · exited with code 1\s+\d+s$/);
-		assert.ok(rows.every((l) => visibleWidth(l) === 100));
-		assert.ok(h.panel(40)!.every((l) => visibleWidth(l) <= 40));
-
-		// An ended task leaves the panel after 30 s; the panel goes once nothing is left.
-		const now = Date.now;
-		const later = () => now() + 31_000;
-		try {
-			Date.now = later;
-			assert.equal(h.panel()!.length, 2);
-			Date.now = now;
-			for (const t of h.broadcasts.at(-1)!) await h.stop(t.id);
-			await waitFor(() => h.panel()!.filter((l) => l.includes("was stopped")).length === 2);
-			Date.now = later;
-			await waitFor(() => h.panel() === undefined, 3000);
-		} finally {
-			Date.now = now;
-		}
+		assert.equal(h.status(), "2 shells • 1 monitor");
+		assert.deepEqual(h.rows(), []);
+		for (const t of h.broadcasts.at(-1)!) await h.stop(t.id);
+		assert.equal(h.status(), undefined);
 	});
 
-	it("the panel lists five rows and counts the rest", async () => {
-		for (let i = 1; i <= 7; i++) await h.bash({ command: `sleep 30 # ${i}`, run_in_background: true });
-		const lines = h.panel()!;
-		assert.equal(lines.length, 6);
-		assert.match(lines[0], /sleep 30 # 1/);
-		assert.equal(lines[5].trim(), "… 2 more · /tasks");
-	});
-
-	it("/config says when a trusted project's panel setting wins", async () => {
+	it("/config says when a trusted project's agent rows setting wins", async () => {
 		const project = join(WORK, ".pi");
 		mkdirSync(project, { recursive: true });
 		writeFileSync(join(project, "settings.json"), JSON.stringify({ tasks: { panel: true } }));
@@ -501,7 +473,6 @@ describe("tasks", () => {
 			const item = () => h.configSection().items()[0];
 			assert.match(item().set("off"), /\/\.pi\/settings\.json sets tasks\.panel for this project, and that wins here\.$/);
 			assert.equal(item().value, "on");
-			assert.ok(h.panel()); // still shown
 			assert.deepEqual(JSON.parse(readFileSync(SETTINGS_FILE, "utf8")), { tasks: { panel: false } });
 		} finally {
 			rmSync(project, { recursive: true, force: true });
@@ -509,30 +480,27 @@ describe("tasks", () => {
 		}
 	});
 
-	it("/config turns the panel off and on in settings.json", async () => {
+	it("/config turns agent rows off and on in settings.json", async () => {
 		const file = () => JSON.parse(readFileSync(SETTINGS_FILE, "utf8"));
 		writeFileSync(SETTINGS_FILE, JSON.stringify({ theme: "dark" }));
 		try {
-			await h.bash({ command: "sleep 30", run_in_background: true });
 			const item = () => h.configSection().items()[0];
 			assert.equal(item().id, "panel");
+			assert.equal(item().label, "Agent rows");
 			assert.equal(item().value, "on");
 			item().set("off");
 			assert.deepEqual(file(), { theme: "dark", tasks: { panel: false } });
-			assert.equal(h.panel(), undefined);
 			assert.equal(item().value, "off");
 
 			// A new session reads it.
 			await h.emit("session_shutdown", {});
 			h = harness();
 			await h.emit("session_start", {});
-			await h.bash({ command: "sleep 30", run_in_background: true });
-			assert.equal(h.panel(), undefined);
-			assert.equal(h.status(), "1 background task");
+			assert.equal(item().value, "off");
 
 			item().set("on"); // the default: the key goes away
 			assert.deepEqual(file(), { theme: "dark" });
-			assert.match(h.panel()![0], /○ bash {4}sleep 30/);
+			assert.equal(item().value, "on");
 		} finally {
 			rmSync(SETTINGS_FILE, { force: true });
 		}
@@ -557,25 +525,10 @@ describe("tasks", () => {
 		await closed;
 	});
 
-	it("/tasks shows other extensions' items and scrolls long output", async () => {
-		const stops: any[] = [];
-		h.pi.events.on(ITEM_STOP_EVENT, (data: any) => void stops.push(data));
-		h.pi.events.emit(ITEM_EVENT, {
-			key: "goal",
-			icon: "◎",
-			label: "npm test passes",
-			state: "active",
-			startedAt: Date.now() - 65_000,
-			stoppable: true,
-		});
+	it("/tasks scrolls long output", async () => {
 		await h.bash({ command: "seq 1 200; sleep 30", run_in_background: true });
 		const closed = h.tasks();
 		const render = () => h.view().render(100).join("\n");
-		assert.match(render(), /› ◎ goal    npm test passes · active\s+1m 5s/);
-		assert.match(render(), /x stop/);
-		h.view().handleInput("x");
-		assert.deepEqual(stops, [{ key: "goal" }]);
-		h.view().handleInput("\x1b[B"); // the task
 		await waitFor(() => /^ {2}200$/m.test(render()));
 		assert.match(render(), /following/);
 		h.view().handleInput("\x1b[5~"); // page up
@@ -583,24 +536,8 @@ describe("tasks", () => {
 		assert.doesNotMatch(render(), /^ {2}200$/m);
 		h.view().handleInput("\x1b[F"); // end: follow again
 		assert.match(render(), /following/);
-		h.pi.events.emit(ITEM_EVENT, { key: "goal", remove: true });
-		assert.doesNotMatch(render(), /◎ goal/);
-		h.view().handleInput("x"); // stops the task, the only row left
-		await waitFor(() => /was stopped by the user/.test(render()));
-		h.view().handleInput("\x1b");
-		await closed;
-	});
-
-	it("/tasks survives its last row going away", async () => {
-		const goal = { key: "goal", icon: "◎", label: "g", state: "active", stoppable: true };
-		h.pi.events.emit(ITEM_EVENT, goal);
-		const closed = h.tasks();
-		h.pi.events.emit(ITEM_EVENT, { key: "goal", remove: true }); // x cleared it
-		h.view().handleInput("\x1b[B");
 		h.view().handleInput("x");
-		assert.match(h.view().render(80).join("\n"), /0 running · 0 ended/);
-		h.pi.events.emit(ITEM_EVENT, goal);
-		assert.match(h.view().render(80).join("\n"), /› ◎ goal/);
+		await waitFor(() => /was stopped by the user/.test(render()));
 		h.view().handleInput("\x1b");
 		await closed;
 	});
@@ -707,6 +644,7 @@ describe("agent", () => {
 		const id = r.details.id;
 		assert.match(readFileSync(r.details.file, "utf8"), /^hello there\n\n\nreport 1/);
 		assert.equal(h.sent.length, 0); // its result was the report
+		assert.match(h.rows()[0], /^✓ general-purpose  say hi\s+\d+s · ↓ 110 tokens$/); // for 30 s
 		const closed = h.tasks(); // listed as ended, with its transcript
 		assert.match(h.view().render(120).join("\n"), new RegExp(`✓ agent   ${id} say hi · completed\\s+\\d+s · ↑100 ↓10[\\s\\S]*report 1`));
 		h.view().handleInput("\x1b");
@@ -737,7 +675,7 @@ describe("agent", () => {
 		const r = await agent({ description: "bg work", prompt: "SLOW job", run_in_background: true });
 		const id = r.details.id;
 		assert.match(h.text(r), new RegExp(`^Agent ${id} is running in the background`));
-		assert.equal(h.status(), "1 background task");
+		assert.equal(h.status(), undefined); // it has a row
 		assert.equal(h.broadcasts.at(-1)![0].label, "agent: bg work");
 		const { message, options } = await waitFor(() => h.sent[0], 15_000);
 		assert.match(message.content, new RegExp(`^\\[Agent ${id}: bg work — completed after \\d+s, 1 turn, ↑100 ↓10 tokens\\]\\nreport 1 \\[.*\\]: SLOW job\\n\\nTranscript: `));
@@ -747,6 +685,42 @@ describe("agent", () => {
 		assert.equal(failed.isError, true);
 		assert.match(failed.details.outcome, /^failed \(exit code 1\): Error: Model "nope\/missing" not found/);
 		assert.doesNotMatch(failed.details.outcome, /No project session found/);
+	});
+
+	it("lists agents under the footer's status line, briefly after they end; off counts them there", async () => {
+		try {
+			assert.deepEqual(h.rows(), []);
+			const pending = agent({ description: "look around", prompt: "SLOW", agent: "scout" });
+			await agent({ description: "bg work", prompt: "SLOW job", run_in_background: true });
+			let rows = h.rows();
+			assert.match(rows[0], /^○ scout  look around\s+\d+s · ↓ 0 tokens$/);
+			assert.match(rows[1], /^○ general-purpose  bg work\s+\d+s · ↓ 0 tokens$/);
+			assert.ok(rows.every((l) => visibleWidth(l) === 100));
+			assert.ok(h.rows(30).every((l) => visibleWidth(l) <= 30));
+			assert.equal(h.status(), undefined);
+
+			const item = () => h.configSection().items()[0];
+			item().set("off");
+			assert.deepEqual(h.rows(), []);
+			assert.equal(h.status(), "1 agent"); // the background one; the other shows in its tool call
+			item().set("on");
+			assert.equal(h.status(), undefined);
+
+			await pending;
+			await waitFor(() => h.sent[0], 15_000);
+			rows = h.rows();
+			assert.match(rows[0], /^✓ scout  look around\s+\d+s · ↓ 110 tokens$/);
+			assert.match(rows[1], /^✓ general-purpose  bg work/);
+			const now = Date.now;
+			try {
+				Date.now = () => now() + 31_000;
+				assert.deepEqual(h.rows(), []);
+			} finally {
+				Date.now = now;
+			}
+		} finally {
+			rmSync(SETTINGS_FILE, { force: true });
+		}
 	});
 
 	it("Ctrl+B moves a running agent to the background", async () => {
@@ -764,8 +738,8 @@ describe("agent", () => {
 		const r = await agent({ description: "spawner", prompt: `SPAWN:${file}`, run_in_background: true });
 		const [pid] = await pids(file, 1);
 		assert.ok(alive(pid));
-		const row = await waitFor(() => h.panel()?.find((l) => l.includes("spawner")));
-		assert.match(row, /^ {2}○ agent {3}spawner · \S.*\s+\d+s · ↑\d+ ↓\d+$/); // its current step, which moves on
+		const row = h.rows().find((l) => l.includes("spawner"));
+		assert.match(row!, /^○ general-purpose  spawner\s+\d+s · ↓ \d+ tokens$/);
 		await h.stop(r.details.id);
 		const closed = h.tasks();
 		assert.match(h.view().render(120).join("\n"), /■ agent {3}\w{6} spawner · was stopped[\s\S]*→ bash sleep 305/);

@@ -18,10 +18,6 @@ import { dirname } from "node:path";
 export const MESSAGE_TYPE = "task";
 /** `pi.events` channel carrying the running tasks, as `RunningTask[]`. */
 export const RUNNING_EVENT = "tasks:running";
-/** `pi.events` channel on which other extensions list their own work in `/tasks`, as `TaskItem`. */
-export const ITEM_EVENT = "tasks:item";
-/** `pi.events` channel on which `/tasks` asks an item's owner to stop it, as `{ key }`. */
-export const ITEM_STOP_EVENT = "tasks:item-stop";
 
 export interface RunningTask {
 	id: string;
@@ -29,20 +25,6 @@ export interface RunningTask {
 	label: string;
 	file: string;
 	startedAt: number;
-}
-/** Another extension's work shown in `/tasks`, such as the goal. Plain data. */
-export interface TaskItem {
-	/** Unique across extensions, e.g. "goal". */
-	key: string;
-	icon: string;
-	label: string;
-	/** "active · 3 evaluations", "every 5m · next in 2m", … */
-	state: string;
-	startedAt?: number;
-	/** `x` in /tasks emits ITEM_STOP_EVENT for it. */
-	stoppable?: boolean;
-	/** Drop the item. */
-	remove?: boolean;
 }
 
 /** A foreground command's output stays in memory up to this, then goes to its log file. */
