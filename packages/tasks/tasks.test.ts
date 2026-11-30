@@ -506,38 +506,50 @@ describe("tasks", () => {
 		}
 	});
 
-	it("/tasks lists tasks; stopping one there reports without a new turn", async () => {
+	it("/tasks lists tasks, running first and newest first; x stops the selected one", async () => {
 		const r = await h.bash({ command: "echo serving; sleep 30", run_in_background: true });
-		const id = h.idOf(r);
+		await sleep(10);
 		await h.monitor({ command: "sleep 30", description: "watch it" });
 		const closed = h.tasks();
-		const render = () => h.view().render(100).join("\n");
-		assert.match(render(), /○ monitor \w{6} watch it · 0 events\s+\d+s/);
-		h.view().handleInput("\x1b[B"); // the bash task is listed second
-		await waitFor(() => render().includes("· serving"));
-		assert.match(render(), new RegExp(`› ○ bash    ${id} echo serving; sleep 30 · serving\\s+\\d+s`));
+		const render = () => h.view().render(100) as string[];
+		let lines = render();
+		assert.equal(lines[0], " Background tasks  2 running · 0 done");
+		assert.match(lines[2], /^ › ○ watch it\s+monitor · \d+s$/);
+		assert.match(lines[3], /^ {3}○ echo serving; sleep 30\s+bash · \d+s$/);
+		assert.ok(!lines.join("\n").includes(h.idOf(r))); // IDs are for the model
+		assert.equal(lines.at(-1), " ↑↓ select · enter view · x stop · esc close");
+		h.view().handleInput("\x1b[B");
 		h.view().handleInput("x");
 		const { message, options } = await waitFor(() => h.sent[0]);
 		assert.match(message.content, /was stopped by the user/);
 		assert.deepEqual(options, { triggerTurn: false });
-		assert.match(render(), /■ bash    \w{6} echo serving; sleep 30 · was stopped by the user/);
+		lines = render();
+		assert.equal(lines[0], " Background tasks  1 running · 1 done");
+		assert.match(lines[3], /^ › ■ echo serving; sleep 30\s+bash · \d+s$/); // the cursor stays on it
+		assert.equal(lines.at(-1), " ↑↓ select · enter view · esc close");
 		h.view().handleInput("\x1b");
 		await closed;
 	});
 
-	it("/tasks scrolls long output", async () => {
+	it("/tasks: enter shows a task's output, which follows until scrolled up; esc goes back", async () => {
 		await h.bash({ command: "seq 1 200; sleep 30", run_in_background: true });
 		const closed = h.tasks();
 		const render = () => h.view().render(100).join("\n");
-		await waitFor(() => /^ {2}200$/m.test(render()));
-		assert.match(render(), /following/);
+		h.view().handleInput("\r");
+		await waitFor(() => /^ {3}200$/m.test(render()));
+		assert.match(h.view().render(100)[0], /^ seq 1 200; sleep 30\s+bash · running · \d+s$/);
+		assert.match(render(), /\.log · following\n ↑↓ scroll · x stop · esc back$/);
+		h.view().handleInput("\x1b[A"); // up a line
+		assert.match(render(), /\.log · lines \d+–199 of 200\n ↑↓ scroll · end follow · x stop · esc back$/);
 		h.view().handleInput("\x1b[5~"); // page up
-		assert.match(render(), /\d+–\d+ of 200 lines/);
-		assert.doesNotMatch(render(), /^ {2}200$/m);
+		assert.doesNotMatch(render(), /^ {3}(199|200)$/m);
 		h.view().handleInput("\x1b[F"); // end: follow again
-		assert.match(render(), /following/);
+		assert.match(render(), /^ {3}200$/m);
 		h.view().handleInput("x");
-		await waitFor(() => /was stopped by the user/.test(render()));
+		await waitFor(() => /\.log · was stopped by the user\n/.test(render()));
+		assert.match(h.view().render(100)[0], /bash · stopped · \d+s$/);
+		h.view().handleInput("\x1b"); // back to the list
+		assert.match(render(), /^ Background tasks {2}0 running · 1 done/);
 		h.view().handleInput("\x1b");
 		await closed;
 	});
@@ -646,14 +658,27 @@ describe("agent", () => {
 		assert.equal(h.sent.length, 0); // its result was the report
 		assert.match(h.rows()[0], /^✓ general-purpose  say hi\s+\d+s · ↓ 110 tokens$/); // for 30 s
 		const closed = h.tasks(); // listed as ended, with its transcript
-		assert.match(h.view().render(120).join("\n"), new RegExp(`✓ agent   ${id} say hi · completed\\s+\\d+s · ↑100 ↓10[\\s\\S]*report 1`));
+		assert.match(h.view().render(120)[2], /^ › ✓ say hi\s+general-purpose · \d+s$/);
+		h.view().handleInput("\r");
+		const out = h.view().render(120).join("\n");
+		assert.match(out, /^ say hi\s+general-purpose · done · \d+s · ↓ 110 tokens\n\n {3}hello there\n/);
+		assert.match(out, /\n {3}report 1 /);
+		h.view().handleInput("\x1b");
 		h.view().handleInput("\x1b");
 		await closed;
 
-		const again = await agent({ description: "follow up", prompt: "and again", resume: id });
+		const pending = agent({ description: "follow up", prompt: "SLOW, and again", resume: id });
+		await sleep(100);
+		const listing = h.tasks();
+		const rows = h.view().render(120).filter((l: string) => /say hi|follow up/.test(l));
+		assert.equal(rows.length, 1); // the resumed run replaces the last one
+		assert.match(rows[0], /^ › ○ follow up\s+general-purpose · \d+s$/);
+		h.view().handleInput("\x1b");
+		await listing;
+		const again = await pending;
 		assert.equal(again.details.id, id);
-		assert.match(h.text(again), /^report 2 \[.*\]: and again/); // it kept its context
-		assert.match(readFileSync(again.details.file, "utf8"), /hello there[\s\S]*── resumed ──\nand again/);
+		assert.match(h.text(again), /^report 2 \[.*\]: SLOW, and again/); // it kept its context
+		assert.match(readFileSync(again.details.file, "utf8"), /hello there[\s\S]*── resumed ──\nSLOW, and again/);
 
 		const filled = await agent({ description: "filled in", prompt: "again", agent: "default", model: "none", resume: "null", run_in_background: null });
 		assert.notEqual(filled.details.id, id); // a new general agent on the session model
@@ -698,6 +723,12 @@ describe("agent", () => {
 			assert.ok(rows.every((l) => visibleWidth(l) === 100));
 			assert.ok(h.rows(30).every((l) => visibleWidth(l) <= 30));
 			assert.equal(h.status(), undefined);
+			const closed = h.tasks(); // the foreground agent too
+			const list = h.view().render(100).join("\n");
+			assert.match(list, /○ bg work\s+general-purpose · \d+s/);
+			assert.match(list, /○ look around\s+scout · \d+s/);
+			h.view().handleInput("\x1b");
+			await closed;
 
 			const item = () => h.configSection().items()[0];
 			item().set("off");
@@ -742,7 +773,9 @@ describe("agent", () => {
 		assert.match(row!, /^○ general-purpose  spawner\s+\d+s · ↓ \d+ tokens$/);
 		await h.stop(r.details.id);
 		const closed = h.tasks();
-		assert.match(h.view().render(120).join("\n"), /■ agent {3}\w{6} spawner · was stopped[\s\S]*→ bash sleep 305/);
+		h.view().handleInput("\r");
+		assert.match(h.view().render(120).join("\n"), /^ spawner\s+general-purpose · stopped[\s\S]*→ bash sleep 305[\s\S]*\.log · was stopped\n/);
+		h.view().handleInput("\x1b");
 		h.view().handleInput("\x1b");
 		await closed;
 		await waitFor(() => !alive(pid));

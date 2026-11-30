@@ -237,6 +237,11 @@ export default function (pi: ExtensionAPI) {
 	const running = () => [...jobs.values()].filter((job) => !job.end);
 	const label = (job: Job) =>
 		job.kind === "bash" ? job.command : `${job.kind}: ${job.description ?? ""}`;
+	/** What a task is, for people: its command, or its description. */
+	const title = (job: Job) => (job.kind === "bash" ? oneLine(job.command, 300) : (job.description ?? ""));
+	/** `bash`, `monitor`, or the agent's name. */
+	const kindOf = (job: Job) => (job.agent ? (job.agent.name ?? "general-purpose") : job.kind);
+	const tokensOf = (a: AgentJob) => a.run.usage.input + a.run.usage.cacheWrite + a.run.usage.output;
 
 	function update() {
 		const tasks: RunningTask[] = running().map((job) => ({
@@ -294,15 +299,10 @@ export default function (pi: ExtensionAPI) {
 
 	/** `○ general-purpose  Scan the repo                     12s · ↓ 1.2k tokens` */
 	function agentRow(job: Job, width: number, theme: Theme, now: number): string {
-		const a = job.agent!;
-		const marker = job.end ? icon(job.end, theme) : theme.fg("accent", "○");
 		const ms = (job.end?.at ?? now) - job.startedAt;
-		const tokens = a.run.usage.input + a.run.usage.cacheWrite + a.run.usage.output;
-		const left = `${marker} ${theme.fg("muted", a.name ?? "general-purpose")}  ${job.description ?? ""}`;
-		const right = theme.fg("dim", `${formatDuration(ms)} · ↓ ${formatTokens(tokens)} tokens`);
-		const fitted = truncateToWidth(left, Math.max(12, width - visibleWidth(right) - 2));
-		const gap = Math.max(1, width - visibleWidth(fitted) - visibleWidth(right));
-		return truncateToWidth(`${fitted}${" ".repeat(gap)}${right}`, width);
+		const left = `${marker(job, theme)} ${theme.fg("muted", kindOf(job))}  ${job.description ?? ""}`;
+		const right = theme.fg("dim", `${formatDuration(ms)} · ↓ ${formatTokens(tokensOf(job.agent!))} tokens`);
+		return spread(left, right, width);
 	}
 
 	function agentRows(width: number, theme: Theme): string[] {
@@ -315,48 +315,6 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.events.on(FOOTER_EVENT, (collect) => (collect as FooterCollector)({ rows: agentRows }));
-
-	// -------------------------------------------------------------------------
-	// Rows in /tasks
-	// -------------------------------------------------------------------------
-
-	/** Last output line per task, read again only when its log grows. */
-	const tails = new Map<string, { size: number; line: string }>();
-
-	function tailLine(job: Job): string {
-		const cached = tails.get(job.id);
-		if (cached?.size === job.log.size) return cached.line;
-		const line = oneLine(job.log.tail(1, 300), 300);
-		tails.set(job.id, { size: job.log.size, line });
-		return line;
-	}
-
-	/** `› ○ bash    a1b2c3 npm run dev · ready on :5173                  4m 12s` */
-	function taskRow(job: Job, width: number, theme: Theme, now: number, prefix: string): string {
-		const dim = (t: string) => theme.fg("dim", t);
-		const marker = job.end ? icon(job.end, theme) : theme.fg("accent", "○");
-		const ms = (job.end?.at ?? now) - job.startedAt;
-		let main: string;
-		let detail: string;
-		let stats = formatDuration(ms);
-		if (job.agent) {
-			const a = job.agent.run;
-			main = job.description ?? "";
-			detail = job.end ? job.end.outcome : a.activity || "starting";
-			stats += ` · ↑${formatTokens(a.usage.input + a.usage.cacheWrite)} ↓${formatTokens(a.usage.output)}`;
-		} else if (job.monitor) {
-			main = job.description ?? "";
-			detail = job.end ? job.end.outcome : plural(job.monitor.sent.length, "event");
-		} else {
-			main = clip(job.command, 120);
-			detail = job.end ? job.end.outcome : tailLine(job);
-		}
-		const left = `${prefix}${marker} ${theme.fg("muted", job.kind.padEnd(7))} ${dim(job.id)} ${main}${detail ? dim(` · ${detail}`) : ""}`;
-		const right = dim(stats);
-		const fitted = truncateToWidth(left, Math.max(12, width - visibleWidth(right) - 2));
-		const gap = Math.max(1, width - visibleWidth(fitted) - visibleWidth(right));
-		return truncateToWidth(`${fitted}${" ".repeat(gap)}${right}`, width);
-	}
 
 	/** After a foreground command runs a while, the working line mentions Ctrl+B. */
 	function hint() {
@@ -1045,7 +1003,6 @@ export default function (pi: ExtensionAPI) {
 		clearInterval(rowsTimer);
 		rowsTimer = undefined;
 		redraw = () => {};
-		tails.clear();
 		if (hinted) ui?.setWorkingMessage();
 		hinted = false;
 		for (const job of [...foreground, ...running()]) stop(job);
@@ -1110,12 +1067,25 @@ export default function (pi: ExtensionAPI) {
 	// /tasks and rendering
 	// -------------------------------------------------------------------------
 
+	/** Tasks for /tasks: running ones (foreground agents too), then ended ones, newest first in each. */
+	function listed(): Job[] {
+		const byId = new Map(jobs);
+		// A running agent: in the foreground, or resumed and replacing its last run.
+		for (const job of agentRuns.values()) if (!job.end) byId.set(job.id, job);
+		const all = [...byId.values()];
+		return [
+			...all.filter((job) => !job.end).sort((a, b) => b.startedAt - a.startedAt),
+			...all.filter((job) => job.end).sort((a, b) => b.end!.at - a.end!.at),
+		];
+	}
+
 	pi.registerCommand("tasks", {
 		description: "List background tasks, monitors and agents, view their output, stop them",
 		handler: async (_args, ctx) => {
-			if (!jobs.size) return ctx.ui.notify("No background tasks.", "info");
+			const all = listed();
+			if (!all.length) return ctx.ui.notify("No background tasks.", "info");
 			if (ctx.mode !== "tui") {
-				const lines = [...jobs.values()].map((job) => {
+				const lines = all.map((job) => {
 					const state = job.end ? job.end.outcome : "running";
 					const ms = (job.end?.at ?? Date.now()) - job.startedAt;
 					return `${job.id} ${state} · ${formatDuration(ms)} · ${oneLine(label(job), 80)}`;
@@ -1129,10 +1099,21 @@ export default function (pi: ExtensionAPI) {
 	function icon(end: Job["end"] | { ok: boolean; outcome: string }, theme: Theme) {
 		if (!end) return theme.fg("accent", "●");
 		if (end.ok) return theme.fg("success", "✓");
-		const stopped = end.outcome.startsWith(STOPPED) || end.outcome.startsWith("reached");
-		return stopped ? theme.fg("muted", "■") : theme.fg("error", "✗");
+		return stoppedBy(end) ? theme.fg("muted", "■") : theme.fg("error", "✗");
 	}
 
+	const stoppedBy = (end: { outcome: string }) => end.outcome.startsWith(STOPPED) || end.outcome.startsWith("reached");
+	/** `○` while it runs, then how it ended. */
+	const marker = (job: Job, theme: Theme) => (job.end ? icon(job.end, theme) : theme.fg("accent", "○"));
+
+	/** `left` and `right` on one line; the left side gives way. */
+	function spread(left: string, right: string, width: number): string {
+		const fitted = truncateToWidth(left, Math.max(12, width - visibleWidth(right) - 2));
+		const gap = Math.max(1, width - visibleWidth(fitted) - visibleWidth(right));
+		return truncateToWidth(`${fitted}${" ".repeat(gap)}${right}`, width);
+	}
+
+	/** The list, and Enter on a task for its output. */
 	function tasksView(
 		tui: TUI,
 		theme: Theme,
@@ -1145,74 +1126,99 @@ export default function (pi: ExtensionAPI) {
 			clearInterval(timer);
 			done();
 		};
-		let selected = 0;
-		/** Lines scrolled up from the end of the selected output; 0 follows it. */
+		const dim = (t: string) => theme.fg("dim", t);
+		/** The list's cursor, by task, so it stays on a task that moves when it ends. */
+		let selectedId: string | undefined;
+		/** The task whose output is shown. */
+		let open: Job | undefined;
+		/** Lines scrolled up from the end of the output; 0 follows it. */
 		let scroll = 0;
 		let page = 10;
 		let cache: { id: string; size: number; lines: string[]; partial: boolean } | undefined;
-		const rows = () => [...jobs.values()].reverse();
 		const outputOf = (job: Job) => {
 			if (cache?.id !== job.id || cache.size !== job.log.size)
 				cache = { id: job.id, size: job.log.size, ...job.log.lines() };
 			return cache;
 		};
+		const cursor = (all: Job[]) => Math.max(0, all.findIndex((job) => job.id === selectedId));
+		const home = process.env.HOME;
+		const shortPath = (path: string) => (home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path);
+
+		/** ` › ○ npm run dev                                   bash · 4m 12s` */
+		function listView(width: number): string[] {
+			const all = listed();
+			const at = cursor(all);
+			selectedId = all[at]?.id;
+			const active = all.filter((job) => !job.end).length;
+			const now = Date.now();
+			const lines = [
+				truncateToWidth(` ${theme.fg("accent", theme.bold("Background tasks"))}${dim(`  ${active} running · ${all.length - active} done`)}`, width),
+				"",
+			];
+			all.forEach((job, i) => {
+				const pointer = i === at ? theme.fg("accent", "›") : " ";
+				const ms = (job.end?.at ?? now) - job.startedAt;
+				lines.push(spread(` ${pointer} ${marker(job, theme)} ${title(job)}`, dim(`${kindOf(job)} · ${formatDuration(ms)}`), width));
+			});
+			const stoppable = all[at] && !all[at].end;
+			lines.push("", truncateToWidth(dim(` ↑↓ select · enter view${stoppable ? " · x stop" : ""} · esc close`), width));
+			return lines;
+		}
+
+		/** The task's output, following its end until scrolled up. */
+		function outputView(job: Job, width: number): string[] {
+			const rows = (tui as { terminal?: { rows?: number } }).terminal?.rows ?? 40;
+			page = Math.max(5, rows - 14);
+			const ms = (job.end?.at ?? Date.now()) - job.startedAt;
+			const state = !job.end ? "running" : job.end.ok ? "done" : stoppedBy(job.end) ? "stopped" : "failed";
+			const tokens = job.agent ? ` · ↓ ${formatTokens(tokensOf(job.agent))} tokens` : "";
+			const lines = [spread(` ${theme.bold(title(job))}`, dim(`${kindOf(job)} · ${state} · ${formatDuration(ms)}${tokens}`), width), ""];
+			const out = outputOf(job);
+			const n = out.lines.length;
+			scroll = Math.max(0, Math.min(scroll, n - page));
+			const shown = out.lines.slice(Math.max(0, n - page - scroll), n - scroll);
+			if (!shown.length) lines.push(dim(job.end ? "   (no output)" : "   (no output yet)"));
+			for (const line of shown) lines.push(truncateToWidth(`   ${theme.fg("toolOutput", line.replace(/\t/g, "  "))}`, width));
+			const where = scroll
+				? `lines ${n - scroll - shown.length + 1}–${n - scroll} of ${n}${out.partial ? "+" : ""}`
+				: (job.end?.outcome ?? "following");
+			lines.push(
+				"",
+				truncateToWidth(dim(` ${shortPath(job.log.path)} · ${where}`), width),
+				truncateToWidth(dim(` ↑↓ scroll${scroll ? " · end follow" : ""}${job.end ? "" : " · x stop"} · esc back`), width),
+			);
+			return lines;
+		}
+
 		return {
-			render(width: number) {
-				const all = rows();
-				selected = Math.max(0, Math.min(selected, all.length - 1));
-				const fit = (line: string) => truncateToWidth(line, width);
-				const dim = (t: string) => theme.fg("dim", t);
-				const active = running().length;
-				const now = Date.now();
-				const lines = [
-					fit(`${theme.fg("accent", theme.bold("Background tasks"))}${dim(` · ${active} running · ${jobs.size - active} ended`)}`),
-					"",
-				];
-				all.forEach((job, i) => {
-					lines.push(taskRow(job, width, theme, now, i === selected ? theme.fg("accent", "› ") : "  "));
-				});
-				const job = all[selected];
-				const rowsAvailable = (tui as { terminal?: { rows?: number } }).terminal?.rows ?? 40;
-				page = Math.max(6, Math.min(40, rowsAvailable - lines.length - 8));
-				let help = "↑↓ select · esc close";
-				if (job) {
-					const out = outputOf(job);
-					const n = out.lines.length;
-					scroll = Math.max(0, Math.min(scroll, n - page));
-					const window = out.lines.slice(Math.max(0, n - page - scroll), n - scroll);
-					lines.push("", fit(dim(`── ${job.id} · ${oneLine(label(job), 200)} `)));
-					if (!window.length) lines.push(fit(dim("  (no output)")));
-					for (const line of window) lines.push(fit(`  ${theme.fg("toolOutput", line.replace(/\t/g, "  "))}`));
-					const where =
-						scroll === 0
-							? job.end
-								? "end"
-								: "following"
-							: `${n - scroll - window.length + 1}–${n - scroll} of ${n}${out.partial ? "+" : ""} lines`;
-					lines.push(fit(dim(`  ${job.log.path} · ${where}`)));
-					help = `↑↓ select · pgup/pgdn scroll${scroll ? " · end follow" : ""}${job.end ? "" : " · x stop"} · esc close`;
-				}
-				lines.push("", fit(dim(`  ${help}`)));
-				return lines;
-			},
+			render: (width: number) => (open ? outputView(open, width) : listView(width)),
 			invalidate() {
 				cache = undefined;
 			},
 			handleInput(data: string) {
-				const all = rows();
-				const job = all[selected];
-				if (keys.matches(data, "tui.select.cancel")) return close();
-				if (!all.length) return;
-				if (keys.matches(data, "tui.select.up")) {
-					selected = (selected - 1 + all.length) % all.length;
-					scroll = 0;
-				} else if (keys.matches(data, "tui.select.down")) {
-					selected = (selected + 1) % all.length;
-					scroll = 0;
-				} else if (keys.matches(data, "tui.select.pageUp")) scroll += page;
-				else if (keys.matches(data, "tui.select.pageDown")) scroll = Math.max(0, scroll - page);
-				else if (matchesKey(data, "end")) scroll = 0;
-				else if (data === "x" && job) stop(job, STOPPED_BY_USER);
+				if (open) {
+					if (keys.matches(data, "tui.select.cancel")) {
+						open = undefined;
+						scroll = 0;
+					} else if (keys.matches(data, "tui.select.up")) scroll++;
+					else if (keys.matches(data, "tui.select.down")) scroll = Math.max(0, scroll - 1);
+					else if (keys.matches(data, "tui.select.pageUp")) scroll += page;
+					else if (keys.matches(data, "tui.select.pageDown")) scroll = Math.max(0, scroll - page);
+					else if (matchesKey(data, "home")) scroll = Number.MAX_SAFE_INTEGER;
+					else if (matchesKey(data, "end")) scroll = 0;
+					else if (data === "x" && !open.end) stop(open, STOPPED_BY_USER);
+				} else {
+					if (keys.matches(data, "tui.select.cancel")) return close();
+					const all = listed();
+					if (!all.length) return;
+					const at = cursor(all);
+					if (keys.matches(data, "tui.select.up")) selectedId = all[(at - 1 + all.length) % all.length].id;
+					else if (keys.matches(data, "tui.select.down")) selectedId = all[(at + 1) % all.length].id;
+					else if (keys.matches(data, "tui.select.confirm")) {
+						open = all[at];
+						scroll = 0;
+					} else if (data === "x" && !all[at].end) stop(all[at], STOPPED_BY_USER);
+				}
 				tui.requestRender();
 			},
 			dispose: () => clearInterval(timer),

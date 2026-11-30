@@ -13,7 +13,7 @@ pi install npm:@hitori-chan/pi-tasks
 - `agent` runs a subagent, a separate `pi` process with its own context, in the foreground or background. `resume` continues a finished one.
 - `task_stop` stops a task.
 
-`/tasks` lists tasks with their output; `x` stops one. The footer counts background commands and monitors, and lists subagents under its status line; `"tasks": { "panel": false }` or [`/config`](https://www.npmjs.com/package/@hitori-chan/pi-config) counts them instead.
+`/tasks` lists tasks; Enter shows one's output, `x` stops it. The footer counts background commands and monitors, and lists subagents under its status line; `"tasks": { "panel": false }` or [`/config`](https://www.npmjs.com/package/@hitori-chan/pi-config) counts them instead.
 
 Tasks belong to the session: quitting, `/new` and `/reload` stop them.
 
