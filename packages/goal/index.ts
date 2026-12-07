@@ -19,7 +19,7 @@
  * one compact block in the TUI). Settings: the "goal" key of settings.json.
  */
 
-import type { Api, AssistantMessage, Message, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Message, Model, Usage } from "@earendil-works/pi-ai";
 import type {
 	ExtensionAPI,
 	ExtensionCommandContext,
@@ -98,9 +98,8 @@ type Judgment =
 	| { ok: true; verdict: Verdict; reason: string; ms: number; usage: JudgeUsage }
 	| { ok: false; aborted: boolean; error: string; usage: JudgeUsage };
 
-/** What a reply cost, as the session footer counts it. */
-function usageOf(reply: AssistantMessage): JudgeUsage {
-	const u = reply.usage;
+/** What a request cost, as the session footer counts it. */
+function usageOf(u: Usage | undefined): JudgeUsage {
 	return {
 		input: (u?.input ?? 0) + (u?.cacheWrite ?? 0),
 		output: u?.output ?? 0,
@@ -287,21 +286,34 @@ export default function (pi: ExtensionAPI) {
 		process.stderr.write(`${head} after ${evaluationsText(g.evaluations)}, ${took}${why ? `: ${why}` : ""}\n`);
 	}
 
+	/** An evaluator request in the session's totals: pi's footer cost, session stats and `/session` count it. */
+	function recordUsage(reply: AssistantMessage) {
+		const u = reply.usage;
+		if (!u || !(u.input + u.output + u.cacheRead + u.cacheWrite > 0 || u.cost?.total > 0)) return;
+		pi.appendUsage({
+			kind: "goal",
+			provider: reply.provider,
+			model: reply.responseModel ?? reply.model,
+			usage: u,
+			note: "evaluator",
+		});
+	}
+
 	/** The evaluator's reply could need this much: a short verdict, or reasoning too. */
 	function replyTokens(model: Model<Api>): number {
 		const wanted = effectiveThinking(model, config.thinking, sessionThinking()) === "off" ? 2048 : 16384;
 		return model.maxTokens > 0 ? Math.min(wanted, model.maxTokens) : wanted;
 	}
 
-	/** Tokens the agent used in a window, like pi's footer: ↑input ↓output. */
+	/** Tokens the agent and its subagents used in a window, like pi's footer: ↑input ↓output. */
 	function spend(ctx: ExtensionContext, from: number, to: number): string {
-		const u: JudgeUsage = { input: 0, output: 0, cacheRead: 0, cost: 0 };
+		let u: JudgeUsage = { input: 0, output: 0, cacheRead: 0, cost: 0 };
 		for (const e of ctx.sessionManager.getBranch()) {
-			if (e.type !== "message" || e.message.role !== "assistant") continue;
-			const at = e.message.timestamp;
+			const at = e.type === "message" ? e.message.timestamp : Date.parse(e.timestamp);
 			if (at < from || at > to) continue;
-			const next = addUsage(u, usageOf(e.message));
-			Object.assign(u, next);
+			if (e.type === "message" && e.message.role === "assistant") u = addUsage(u, usageOf(e.message.usage));
+			// Usage that extensions record, such as subagents'; the evaluator's own is shown apart.
+			else if (e.type === "usage" && e.kind !== "goal") u = addUsage(u, usageOf(e.usage));
 		}
 		return `${usageText(u)} tokens`;
 	}
@@ -373,8 +385,9 @@ export default function (pi: ExtensionAPI) {
 						signal: AbortSignal.any([signal, timeout]),
 					})
 					.result();
+				recordUsage(reply);
 				if (signal.aborted) return { ok: false, aborted: true, error: "aborted", usage };
-				usage = addUsage(usage, usageOf(reply));
+				usage = addUsage(usage, usageOf(reply.usage));
 				if (reply.stopReason === "error" || reply.stopReason === "aborted") {
 					error = timeout.aborted
 						? `timed out after ${JUDGE_TIMEOUT_MS / 1000}s`

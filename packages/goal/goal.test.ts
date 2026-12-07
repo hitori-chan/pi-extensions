@@ -250,6 +250,8 @@ function harness(
 		registerMessageRenderer: () => {},
 		appendEntry: (customType: string, data: unknown) =>
 			void branch.push({ type: "custom", customType, data }),
+		appendUsage: (record: any) =>
+			void branch.push({ type: "usage", timestamp: new Date().toISOString(), ...record }),
 		sendMessage: (message: any, options: any) => void sent.push({ message, options }),
 		getThinkingLevel: () => opts.thinking ?? "off",
 		getSettings: () => ({ transport: "sse" }),
@@ -281,14 +283,15 @@ function harness(
 				return {
 					result: async () => {
 						const usage = { input: 40, output: 5, cacheRead: 9_000, cacheWrite: 10 };
+						const reply = { provider: model.provider, model: model.id, usage };
 						if (typeof next === "object")
 							return {
+								...reply,
 								stopReason: "toolUse",
 								content: [{ type: "toolCall", id: "c1", name: next.tool, arguments: {} }],
-								usage,
 							};
 						const text = typeof next === "function" ? await next() : next;
-						return { stopReason: "stop", content: [{ type: "text", text }], usage };
+						return { ...reply, stopReason: "stop", content: [{ type: "text", text }] };
 					},
 				};
 			},
@@ -633,6 +636,13 @@ describe("goal loop", () => {
 		await h.settle();
 		assert.equal(h.judgeCalls[0].options.disableContinuation, true);
 		assert.equal(h.judgeCalls[0].options.sessionId, "sid");
+		// Each request is in the session's totals, as the evaluator's.
+		const recorded = h.branch.filter((e: any) => e.type === "usage");
+		assert.equal(recorded.length, 2);
+		assert.deepEqual(
+			{ ...recorded[0], timestamp: undefined },
+			{ type: "usage", timestamp: undefined, kind: "goal", provider: "local", model: "big", note: "evaluator", usage: { input: 40, output: 5, cacheRead: 9_000, cacheWrite: 10 } },
+		);
 		await h.goal("");
 		assert.match(h.notes.at(-1)!, /Evaluator: local\/big · thinking off · ↑100 ↓10 R18k tokens/);
 		await h.settle({ outcome: "error" }); // held
@@ -670,8 +680,13 @@ describe("goal loop", () => {
 		await h.goal("tests pass");
 		h.usage(12_000, 800);
 		h.usage(1_500, 450);
+		// A subagent's usage counts; the evaluator's is its own line.
+		const usage = (kind: string, input: number, output: number) =>
+			h.branch.push({ type: "usage", kind, timestamp: new Date().toISOString(), usage: { input, output, cacheRead: 0, cacheWrite: 0 } });
+		usage("subagent", 2_000, 50);
+		usage("goal", 90_000, 9_000);
 		await h.goal("");
-		assert.match(h.notes.at(-1)!, /0 evaluations · 0s · ↑14k ↓1\.3k tokens/);
+		assert.match(h.notes.at(-1)!, /0 evaluations · 0s · ↑16k ↓1\.3k tokens/);
 	});
 
 	it("drops the verdict when the goal is cleared while judging", async () => {
@@ -683,7 +698,8 @@ describe("goal loop", () => {
 		await h.goal("clear");
 		resolve(h.verdict("not_met"));
 		assert.equal(await pending, undefined);
-		assert.equal(h.branch.at(-1).data.status, "cleared");
+		assert.equal(h.branch.findLast((e: any) => e.type === "custom").data.status, "cleared");
+		assert.equal(h.branch.at(-1).type, "usage"); // the evaluator's request still counts
 		assert.match(h.sent.at(-1)!.message.content, /Goal cleared by the user/);
 	});
 
@@ -696,7 +712,7 @@ describe("goal loop", () => {
 		await h.goal("new goal"); // confirm() → true
 		resolve(h.verdict("met"));
 		assert.equal(await pending, undefined);
-		assert.equal(h.branch.at(-1).data.condition, "new goal");
+		assert.equal(h.branch.findLast((e: any) => e.type === "custom").data.condition, "new goal");
 		assert.match(h.status() ?? "", /^◎ \/goal active \(\d+s\)$/);
 	});
 

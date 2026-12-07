@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0]
+
+- Needs pi 1.8.0.
+- The evaluator's requests go into the session's totals with `pi.appendUsage()`: pi's footer cost, session stats and `/session` count them.
+- `/goal`'s token count includes what subagents used.
+
 ## [0.2.0]
 
 - The goal shows at the right end of the footer's status line, as `◎ /goal active (4m)`, and is no longer listed in `/tasks`.

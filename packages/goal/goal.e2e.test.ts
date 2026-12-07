@@ -1,7 +1,7 @@
 // /goal in real pi processes, with a scripted model playing both the agent and the evaluator.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
@@ -41,8 +41,8 @@ describe("goal with pi", () => {
 	});
 
 	/** `pi -p '/goal …'`; the outcome is on stderr. Stdin closed: pi -p reads piped stdin as prompt text. */
-	async function goal(condition: string): Promise<string> {
-		const p = exec("pi", ["-p", "--no-session", `/goal ${condition}`], { cwd, env: stub.env, timeout: 60_000, encoding: "utf8" });
+	async function goal(condition: string, session = ["--no-session"]): Promise<string> {
+		const p = exec("pi", ["-p", ...session, `/goal ${condition}`], { cwd, env: stub.env, timeout: 60_000, encoding: "utf8" });
 		p.child.stdin?.end();
 		const { stderr } = await p;
 		return stderr;
@@ -99,6 +99,21 @@ describe("goal with pi", () => {
 		const woken = agentRequests[2].messages.at(-1);
 		assert.match(JSON.stringify(woken), /Background task \w{6} exited with code 0/);
 		assert.match(JSON.stringify(agentRequests[2].messages), /The task has not finished/);
+	});
+
+	it("adds the evaluator's requests to the session's usage", async () => {
+		agentReplies = [{ tool: "bash", args: { command: "echo work" } }, { text: "Done." }];
+		judgeReplies = [{ tool: "bash", args: { command: "ls" } }, met("The work ran.")];
+		const dir = mkdtempSync(join(cwd, "sessions-"));
+		await goal("the work ran", ["--session-dir", dir]);
+		const files = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".jsonl"));
+		assert.equal(files.length, 1);
+		const entries = readFileSync(join(dir, files[0]), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+		const usage = entries.filter((e) => e.type === "usage");
+		assert.deepEqual(
+			usage.map((e) => [e.kind, e.provider, e.model, e.note, e.usage.input, e.usage.output]),
+			[["goal", "stub", "echo", "evaluator", 100, 10], ["goal", "stub", "echo", "evaluator", 100, 10]],
+		);
 	});
 
 	it("holds the goal when the agent keeps answering without tools", async () => {

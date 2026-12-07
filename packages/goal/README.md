@@ -21,7 +21,7 @@ Write one checkable end state and the check that proves it:
 /goal `npm test` exits 0, shown in a tool result
 ```
 
-The evaluator replays the agent's last request with a judge prompt appended, so it reuses the agent's prompt cache. `met` needs tool output; the agent's word doesn't count.
+The evaluator replays the agent's last request with a judge prompt appended, so it reuses the agent's prompt cache. `met` needs tool output; the agent's word doesn't count. Its tokens and cost go into the session's totals, so pi's footer and `/session` count them.
 
 The goal is held after 3 goal-driven turns without tool use, a failed model request, or a failed evaluation. Your next prompt or `/goal resume` continues. With [pi-tasks](https://www.npmjs.com/package/@hitori-chan/pi-tasks), it waits for background tasks instead of judging every turn.
 
