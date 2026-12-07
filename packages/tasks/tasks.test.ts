@@ -186,6 +186,7 @@ function harness(mode = "tui") {
 	const broadcasts: any[][] = [];
 	const channels = new Map<string, ((data: any) => void)[]>();
 	const notes: string[] = [];
+	const usage: any[] = [];
 	let status: string | undefined;
 	let working: string | undefined;
 	let input: ((data: string) => any) | undefined;
@@ -197,6 +198,7 @@ function harness(mode = "tui") {
 		registerCommand: (name: string, c: any) => void commands.set(name, c),
 		registerMessageRenderer: () => {},
 		sendMessage: (message: any, options: any) => void sent.push({ message, options }),
+		appendUsage: (record: any) => void usage.push(record),
 		getSettings: () => ({}),
 		getThinkingLevel: () => "off",
 		events: {
@@ -252,6 +254,8 @@ function harness(mode = "tui") {
 		ctx,
 		tools,
 		sent,
+		/** Records passed to `pi.appendUsage`. */
+		usage,
 		broadcasts,
 		emit,
 		text,
@@ -526,6 +530,7 @@ describe("tasks", () => {
 		lines = render();
 		assert.equal(lines[0], " Background tasks  1 running · 1 done");
 		assert.match(lines[3], /^ › ■ echo serving; sleep 30\s+bash · \d+s$/); // the cursor stays on it
+		assert.equal(lines.at(-2), "   was stopped by the user · serving"); // how it ended, and its last line
 		assert.equal(lines.at(-1), " ↑↓ select · enter view · esc close");
 		h.view().handleInput("\x1b");
 		await closed;
@@ -651,7 +656,12 @@ describe("agent", () => {
 		const r = await agent({ description: "say hi", prompt: "hello there" }, undefined, (u) => updates.push(u));
 		assert.match(h.text(r), /^report 1 \[read,bash,edit,write,monitor,task_stop\]: hello there\n\n\[Agent (\w{6}) completed after \d+s, 1 turn, ↑100 ↓10 tokens\. Transcript: /);
 		assert.equal(r.isError, false);
-		assert.equal(r.usage.input, 100);
+		// Its usage is in the session's totals, by the model that served it; not also on the result.
+		assert.equal(r.usage, undefined);
+		assert.deepEqual(
+			h.usage.map((u) => [u.kind, u.provider, u.model, u.note, u.usage.input, u.usage.output]),
+			[["subagent", "stub", "echo", "general-purpose", 100, 10]],
+		);
 		assert.equal(r.details.turns, 1);
 		const id = r.details.id;
 		assert.match(readFileSync(r.details.file, "utf8"), /^hello there\n\n\nreport 1/);
@@ -659,6 +669,7 @@ describe("agent", () => {
 		assert.match(h.rows()[0], /^✓ general-purpose  say hi\s+\d+s · ↓ 110 tokens$/); // for 30 s
 		const closed = h.tasks(); // listed as ended, with its transcript
 		assert.match(h.view().render(120)[2], /^ › ✓ say hi\s+general-purpose · \d+s$/);
+		assert.match(h.view().render(120).at(-2), /^ {3}completed · report 1 \[/); // the selected task's outcome and last words
 		h.view().handleInput("\r");
 		const out = h.view().render(120).join("\n");
 		assert.match(out, /^ say hi\s+general-purpose · done · \d+s · ↓ 110 tokens\n\n {3}hello there\n/);
@@ -754,6 +765,21 @@ describe("agent", () => {
 		}
 	});
 
+	it("an agent running at shutdown counts what it used so far, once", async () => {
+		const file = join(WORK, "shutdown-child.pid");
+		await agent({ description: "waiter", prompt: `SPAWN:${file}`, run_in_background: true });
+		const [pid] = await pids(file, 1);
+		// Two turns (the call, then its reply); then it waits on its own background task.
+		await waitFor(() => h.rows().some((l) => l.includes("↓ 220 tokens")), 15_000);
+		await h.emit("session_shutdown", {});
+		await waitFor(() => !alive(pid));
+		await sleep(100); // its exit lands after the shutdown
+		assert.deepEqual(
+			h.usage.map((u) => [u.kind, u.usage.input, u.usage.output]),
+			[["subagent", 200, 20]],
+		);
+	});
+
 	it("Ctrl+B moves a running agent to the background", async () => {
 		const pending = agent({ description: "slow one", prompt: "SLOW" });
 		await sleep(300);
@@ -770,8 +796,9 @@ describe("agent", () => {
 		const [pid] = await pids(file, 1);
 		assert.ok(alive(pid));
 		const row = h.rows().find((l) => l.includes("spawner"));
-		assert.match(row!, /^○ general-purpose  spawner\s+\d+s · ↓ \d+ tokens$/);
+		assert.match(row!, /^○ general-purpose  spawner · bash sleep 305 & echo [\s\S]*\s\d+s · ↓ \d+ tokens$/); // what it is doing
 		await h.stop(r.details.id);
+		assert.equal(h.usage.length, 1); // a stopped agent's usage counts too
 		const closed = h.tasks();
 		h.view().handleInput("\r");
 		assert.match(h.view().render(120).join("\n"), /^ spawner\s+general-purpose · stopped[\s\S]*→ bash sleep 305[\s\S]*\.log · was stopped\n/);

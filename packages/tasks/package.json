@@ -1,6 +1,6 @@
 {
 	"name": "@hitori-chan/pi-tasks",
-	"version": "0.3.0",
+	"version": "0.4.0",
 	"description": "Background tasks for pi: background bash, monitors, subagents, a live panel and /tasks",
 	"license": "MIT",
 	"type": "module",

@@ -8,7 +8,7 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { constants } from "node:os";
-import { getShellConfig } from "@earendil-works/pi-coding-agent";
+import { getShellConfig, SHELL_COMMAND_ENV_VAR } from "@earendil-works/pi-coding-agent";
 
 /** After exit, wait this long for pipes held by descendants to fall idle (as pi does). */
 const EXIT_STDIO_GRACE_MS = 100;
@@ -46,14 +46,20 @@ export function start(
 	const env = options.env ?? process.env;
 	const outer = env[TAG_VAR];
 	const shell = typeof command === "string" ? getShellConfig(options.shellPath) : undefined;
-	const stdin = shell ? shell.commandTransport === "stdin" : options.input !== undefined;
+	// The command goes after the shell's args, to its stdin, or in an environment variable (Git Bash).
+	const transport = shell?.commandTransport ?? "argv";
+	const stdin = shell ? transport === "stdin" : options.input !== undefined;
 	const [file, args] = shell
-		? [shell.shell, stdin ? shell.args : [...shell.args, command as string]]
+		? [shell.shell, transport === "argv" ? [...shell.args, command as string] : shell.args]
 		: [(command as { file: string }).file, (command as { args: string[] }).args];
 	const child = spawn(file, args, {
 		cwd: options.cwd,
 		detached: process.platform !== "win32",
-		env: { ...env, [TAG_VAR]: outer ? `${outer},${tag}` : tag },
+		env: {
+			...env,
+			[TAG_VAR]: outer ? `${outer},${tag}` : tag,
+			...(shell && transport === "env" ? { [SHELL_COMMAND_ENV_VAR]: command as string } : {}),
+		},
 		stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"],
 		windowsHide: true,
 	});

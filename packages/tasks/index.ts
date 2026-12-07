@@ -41,6 +41,7 @@ import {
 	Box,
 	type Component,
 	Container,
+	decodePrintableKey,
 	type KeybindingsManager,
 	Markdown,
 	matchesKey,
@@ -54,6 +55,7 @@ import { type AgentDef, AgentRun, agentArgs, discoverAgents, piCommand } from ".
 import {
 	clean,
 	clip,
+	formatCost,
 	formatDuration,
 	formatTokens,
 	LineSplitter,
@@ -110,6 +112,8 @@ interface AgentJob {
 	name?: string;
 	/** Child stderr, kept for a failure report. */
 	stderr: string;
+	/** Its usage went to the session's totals. */
+	recorded?: boolean;
 }
 
 interface Job {
@@ -205,6 +209,8 @@ interface AgentDetails {
 	tools?: number;
 	input: number;
 	output: number;
+	/** Dollars, when the model has prices. */
+	cost?: number;
 	ms: number;
 	recent: string[];
 	report: string;
@@ -297,11 +303,19 @@ export default function (pi: ExtensionAPI) {
 		redraw();
 	}
 
-	/** `○ general-purpose  Scan the repo                     12s · ↓ 1.2k tokens` */
+	/** `○ general-purpose  Scan the repo · grep -rn foo src          12s · ↓ 1.2k tokens` */
 	function agentRow(job: Job, width: number, theme: Theme, now: number): string {
+		const a = job.agent!;
 		const ms = (job.end?.at ?? now) - job.startedAt;
-		const left = `${marker(job, theme)} ${theme.fg("muted", kindOf(job))}  ${job.description ?? ""}`;
-		const right = theme.fg("dim", `${formatDuration(ms)} · ↓ ${formatTokens(tokensOf(job.agent!))} tokens`);
+		// What it is doing now; once ended, only a failure says more than the marker.
+		const doing = !job.end
+			? theme.fg("dim", oneLine(a.run.activity, 200))
+			: job.end.ok
+				? ""
+				: theme.fg(stoppedBy(job.end) ? "muted" : "error", oneLine(job.end.outcome, 200));
+		const left = `${marker(job, theme)} ${theme.fg("muted", kindOf(job))}  ${job.description ?? ""}${doing ? theme.fg("dim", " · ") + doing : ""}`;
+		const price = formatCost(a.run.usage.cost.total);
+		const right = theme.fg("dim", `${formatDuration(ms)} · ↓ ${formatTokens(tokensOf(a))} tokens${price ? ` · ${price}` : ""}`);
 		return spread(left, right, width);
 	}
 
@@ -380,6 +394,7 @@ export default function (pi: ExtensionAPI) {
 				tools: a.run.tools,
 				input: a.run.usage.input + a.run.usage.cacheWrite,
 				output: a.run.usage.output,
+				cost: a.run.usage.cost.total || undefined,
 			},
 		};
 	}
@@ -398,13 +413,25 @@ export default function (pi: ExtensionAPI) {
 		return { ok: false, outcome: `failed (exit code ${code})${why ? `: ${oneLine(why, 200)}` : ""}` };
 	}
 
+	/** Add an agent's usage to the session's totals: pi's footer cost, session stats and `/session` count it. */
+	function recordUsage(job: Job) {
+		const a = job.agent;
+		if (!a || a.recorded || agentRuns.get(job.id) !== job) return;
+		a.recorded = true;
+		for (const { provider, model, usage } of a.run.byModel.values())
+			pi.appendUsage({ kind: "subagent", provider, model, usage, note: kindOf(job) });
+	}
+
 	function finish(job: Job, ok: boolean, outcome: string) {
 		job.end = { at: Date.now(), ok: ok && !job.stopped, outcome: job.stopped ?? outcome };
 		clearTimeout(job.limit);
 		// A monitor's last lines arrive with its exit, in one notification.
 		const lines = job.monitor ? lastLines(job) : undefined;
 		job.log.close();
-		if (job.agent) refreshRows();
+		if (job.agent) {
+			recordUsage(job);
+			refreshRows();
+		}
 		// Foreground, or a task of a session that has ended (its tasks were cleared).
 		if (jobs.get(job.id) !== job) return;
 		update();
@@ -625,6 +652,7 @@ export default function (pi: ExtensionAPI) {
 			tools: a.run.tools,
 			input: a.run.usage.input + a.run.usage.cacheWrite,
 			output: a.run.usage.output,
+			cost: a.run.usage.cost.total || undefined,
 			ms: (job.end?.at ?? Date.now()) - job.startedAt,
 			recent: a.run.recent.slice(-5),
 			report: a.run.text,
@@ -703,7 +731,7 @@ export default function (pi: ExtensionAPI) {
 		return job;
 	}
 
-	function agentResult(job: Job): AgentToolResult<AgentDetails> & { usage?: unknown; isError?: boolean } {
+	function agentResult(job: Job): AgentToolResult<AgentDetails> & { isError?: boolean } {
 		const d = agentDetails(job);
 		const took = formatDuration(d.ms);
 		const cost = `${plural(d.turns, "turn")}, ↑${formatTokens(d.input)} ↓${formatTokens(d.output)} tokens`;
@@ -716,7 +744,6 @@ export default function (pi: ExtensionAPI) {
 				},
 			],
 			details: d,
-			usage: job.agent!.run.usage,
 			isError: !d.ok,
 		};
 	}
@@ -814,7 +841,8 @@ export default function (pi: ExtensionAPI) {
 				const dim = (t: string) => theme.fg("dim", t);
 				const branch = (i: number) => dim(i === 0 ? "⎿ " : "  ");
 				const tools = d.tools ?? 0;
-				const stats = `${plural(tools, "tool use")} · ↑${formatTokens(d.input)} ↓${formatTokens(d.output)} · ${formatDuration(d.ms)}`;
+				const price = formatCost(d.cost);
+				const stats = `${plural(tools, "tool use")} · ↑${formatTokens(d.input)} ↓${formatTokens(d.output)}${price ? ` ${price}` : ""} · ${formatDuration(d.ms)}`;
 				if (d.background && d.running)
 					return new Text(`${branch(0)}${dim(`Running in the background as agent ${d.id}; its report arrives when it ends`)}`, 0, 0);
 				if (isPartial || d.running) {
@@ -1005,6 +1033,14 @@ export default function (pi: ExtensionAPI) {
 		redraw = () => {};
 		if (hinted) ui?.setWorkingMessage();
 		hinted = false;
+		// Agents still running count what they used so far; their exits land after the clear.
+		for (const job of agentRuns.values()) {
+			try {
+				recordUsage(job);
+			} catch {
+				// the session is already closed
+			}
+		}
 		for (const job of [...foreground, ...running()]) stop(job);
 		jobs.clear(); // exits from these kills land later and must not report
 		agentRuns.clear();
@@ -1143,6 +1179,13 @@ export default function (pi: ExtensionAPI) {
 		const cursor = (all: Job[]) => Math.max(0, all.findIndex((job) => job.id === selectedId));
 		const home = process.env.HOME;
 		const shortPath = (path: string) => (home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path);
+		const rows = () => (tui as { terminal?: { rows?: number } }).terminal?.rows ?? 40;
+
+		/** The selected task: how it ended, and its latest step or line of output. */
+		function detail(job: Job): string {
+			const latest = job.agent ? job.agent.run.activity : job.log.tail(1, 300);
+			return [job.end?.outcome, latest && oneLine(latest, 300)].filter(Boolean).join(" · ");
+		}
 
 		/** ` › ○ npm run dev                                   bash · 4m 12s` */
 		function listView(width: number): string[] {
@@ -1155,23 +1198,31 @@ export default function (pi: ExtensionAPI) {
 				truncateToWidth(` ${theme.fg("accent", theme.bold("Background tasks"))}${dim(`  ${active} running · ${all.length - active} done`)}`, width),
 				"",
 			];
-			all.forEach((job, i) => {
-				const pointer = i === at ? theme.fg("accent", "›") : " ";
+			// A long list scrolls with the cursor.
+			const room = Math.max(3, rows() - 14);
+			const first = Math.max(0, Math.min(at - Math.floor(room / 2), all.length - room));
+			if (first > 0) lines.push(dim(`   ↑ ${first} more`));
+			all.slice(first, first + room).forEach((job, i) => {
+				const pointer = first + i === at ? theme.fg("accent", "›") : " ";
 				const ms = (job.end?.at ?? now) - job.startedAt;
 				lines.push(spread(` ${pointer} ${marker(job, theme)} ${title(job)}`, dim(`${kindOf(job)} · ${formatDuration(ms)}`), width));
 			});
-			const stoppable = all[at] && !all[at].end;
-			lines.push("", truncateToWidth(dim(` ↑↓ select · enter view${stoppable ? " · x stop" : ""} · esc close`), width));
+			if (first + room < all.length) lines.push(dim(`   ↓ ${all.length - first - room} more`));
+			const selected = all[at];
+			const about = selected && detail(selected);
+			lines.push("");
+			if (about) lines.push(truncateToWidth(theme.fg("muted", `   ${about}`), width));
+			lines.push(truncateToWidth(dim(` ↑↓ select · enter view${selected && !selected.end ? " · x stop" : ""} · esc close`), width));
 			return lines;
 		}
 
 		/** The task's output, following its end until scrolled up. */
 		function outputView(job: Job, width: number): string[] {
-			const rows = (tui as { terminal?: { rows?: number } }).terminal?.rows ?? 40;
-			page = Math.max(5, rows - 14);
+			page = Math.max(5, rows() - 14);
 			const ms = (job.end?.at ?? Date.now()) - job.startedAt;
 			const state = !job.end ? "running" : job.end.ok ? "done" : stoppedBy(job.end) ? "stopped" : "failed";
-			const tokens = job.agent ? ` · ↓ ${formatTokens(tokensOf(job.agent))} tokens` : "";
+			const price = job.agent ? formatCost(job.agent.run.usage.cost.total) : "";
+			const tokens = job.agent ? ` · ↓ ${formatTokens(tokensOf(job.agent))} tokens${price ? ` · ${price}` : ""}` : "";
 			const lines = [spread(` ${theme.bold(title(job))}`, dim(`${kindOf(job)} · ${state} · ${formatDuration(ms)}${tokens}`), width), ""];
 			const out = outputOf(job);
 			const n = out.lines.length;
@@ -1196,6 +1247,8 @@ export default function (pi: ExtensionAPI) {
 				cache = undefined;
 			},
 			handleInput(data: string) {
+				// Kitty and modifyOtherKeys terminals can send a plain key as an escape sequence.
+				const key = decodePrintableKey(data) ?? data;
 				if (open) {
 					if (keys.matches(data, "tui.select.cancel")) {
 						open = undefined;
@@ -1206,7 +1259,7 @@ export default function (pi: ExtensionAPI) {
 					else if (keys.matches(data, "tui.select.pageDown")) scroll = Math.max(0, scroll - page);
 					else if (matchesKey(data, "home")) scroll = Number.MAX_SAFE_INTEGER;
 					else if (matchesKey(data, "end")) scroll = 0;
-					else if (data === "x" && !open.end) stop(open, STOPPED_BY_USER);
+					else if (key === "x" && !open.end) stop(open, STOPPED_BY_USER);
 				} else {
 					if (keys.matches(data, "tui.select.cancel")) return close();
 					const all = listed();
@@ -1217,7 +1270,7 @@ export default function (pi: ExtensionAPI) {
 					else if (keys.matches(data, "tui.select.confirm")) {
 						open = all[at];
 						scroll = 0;
-					} else if (data === "x" && !all[at].end) stop(all[at], STOPPED_BY_USER);
+					} else if (key === "x" && !all[at].end) stop(all[at], STOPPED_BY_USER);
 				}
 				tui.requestRender();
 			},
@@ -1241,7 +1294,8 @@ export default function (pi: ExtensionAPI) {
 		} else if (n.agent) {
 			const a = n.agent;
 			const tools = a.tools === undefined ? plural(a.turns, "turn") : plural(a.tools, "tool use");
-			const stats = ` · ${formatDuration(n.ms)} · ${tools} · ↑${formatTokens(a.input)} ↓${formatTokens(a.output)}`;
+			const price = formatCost(a.cost);
+			const stats = ` · ${formatDuration(n.ms)} · ${tools} · ↑${formatTokens(a.input)} ↓${formatTokens(a.output)}${price ? ` ${price}` : ""}`;
 			const title = `${icon(n, theme)} ${theme.bold(n.description ?? `Agent ${n.id}`)}${dim(` · agent ${n.id} ${n.ok ? "done" : n.outcome}${stats}`)}`;
 			box.addChild(new Text(title, 0, 0));
 			const body = a.report.trim();

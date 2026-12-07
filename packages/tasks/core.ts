@@ -200,7 +200,11 @@ export function formatTokens(n: number): string {
 	return `${(n / 1_000_000).toFixed(1)}M`;
 }
 
-export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+/** Like pi's footer: `$0.04`, `$0.0031` under a cent; empty when free or unpriced. */
+export const formatCost = (cost: number | undefined) =>
+	cost && cost > 0 ? `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}` : "";
+
+export const plural =(n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** `details` of a task message. */
 export type TaskNotice =
@@ -222,7 +226,7 @@ export type TaskNotice =
 			/** Monitors: the lines printed just before the exit, delivered with it. */
 			lines?: string[];
 			/** Agents: what the agent said last, and what it took. */
-			agent?: { report: string; turns: number; tools?: number; input: number; output: number };
+			agent?: { report: string; turns: number; tools?: number; input: number; output: number; cost?: number };
 	  }
 	| { kind: "event"; id: string; description: string; lines: string[]; more: number };
 

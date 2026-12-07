@@ -148,6 +148,8 @@ export class AgentRun {
 	/** Tool calls started. */
 	tools = 0;
 	usage: Usage = ZERO;
+	/** Usage by the model that served it, for the session's totals. */
+	byModel = new Map<string, { provider: string; model: string; usage: Usage }>();
 	/** What it is doing now: the latest tool call, or what it said last. */
 	activity = "";
 	/** The last assistant text: the report. */
@@ -200,6 +202,10 @@ export class AgentRun {
 			const m = e.message;
 			this.turns++;
 			this.usage = addUsage(this.usage, m.usage);
+			const model = String(m.responseModel ?? m.model ?? "unknown");
+			const provider = String(m.provider ?? "unknown");
+			const key = `${provider}/${model}`;
+			this.byModel.set(key, { provider, model, usage: addUsage(this.byModel.get(key)?.usage ?? ZERO, m.usage) });
 			const text = textOf(m.content).trim();
 			if (text) {
 				this.text = text;
