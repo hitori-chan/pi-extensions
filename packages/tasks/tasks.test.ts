@@ -90,6 +90,29 @@ describe("core", () => {
 		assert.deepEqual(run.recent, ["→ read src/a.ts", "→ bash npm test --watch", "All green. Done."]);
 	});
 
+	it("AgentRun counts what the child's /session counts, by model", () => {
+		const run = new AgentRun(() => {});
+		const ev = (e: any) => run.push(`${JSON.stringify(e)}\n`);
+		const u = (input: number, output: number, total = 0) => ({ input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { total } });
+		ev({ type: "message_end", message: { role: "assistant", provider: "p", model: "m", content: [], usage: u(100, 10, 0.5) } });
+		ev({ type: "message_end", message: { role: "toolResult", content: [], usage: u(20, 2, 0.1) } });
+		ev({ type: "message_end", message: { role: "toolResult", content: [] } });
+		ev({ type: "compaction_end", reason: "threshold", result: { summary: "…", usage: u(30, 3) }, aborted: false });
+		ev({ type: "compaction_end", reason: "manual", aborted: true });
+		ev({ type: "entry_appended", entry: { type: "usage", kind: "goal", provider: "q", model: "judge", usage: u(5, 1, 0.2) } });
+		ev({ type: "entry_appended", entry: { type: "custom", customType: "x", data: {} } });
+		assert.equal(run.turns, 1);
+		assert.deepEqual([run.usage.input, run.usage.output, run.usage.cost.total.toFixed(2)], [155, 16, "0.80"]);
+		assert.deepEqual(
+			[...run.byModel.values()].map((b) => [b.provider, b.model, b.usage.input, b.usage.output]),
+			[
+				["p", "m", 100, 10],
+				["Tools", "summaries", 50, 5],
+				["q", "judge", 5, 1],
+			],
+		);
+	});
+
 	it("Log spills a large foreground output to disk and survives write errors", () => {
 		const path = join(WORK, "big.log");
 		const log = new Log(path);
@@ -806,5 +829,73 @@ describe("agent", () => {
 		h.view().handleInput("\x1b");
 		await closed;
 		await waitFor(() => !alive(pid));
+	});
+});
+
+describe("agent usage", () => {
+	let h: ReturnType<typeof harness>;
+	let stub: Stub;
+	const saved = { ...process.env };
+	before(async () => {
+		stub = await startStub(async (messages) => {
+			if (/summar/i.test(JSON.stringify(messages[0]?.content ?? "").slice(0, 300))) return { text: "## Goal\nSummary." };
+			if (messages.at(-1)?.role === "tool") return { text: "metered it" };
+			return { tool: "metered", args: {} };
+		});
+		Object.assign(process.env, stub.env);
+		// In the child: a tool that reports usage on its result and records some, and a command that compacts.
+		const probe = join(stub.agentDir, "probe.ts");
+		writeFileSync(
+			probe,
+			`const u = (input, output) => ({ input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+export default function (pi) {
+	pi.registerTool({
+		name: "metered",
+		label: "metered",
+		description: "Reports usage",
+		parameters: { type: "object", properties: {} },
+		async execute() {
+			pi.appendUsage({ kind: "probe", provider: "stub", model: "judge", usage: u(7, 3) });
+			return { content: [{ type: "text", text: "ok" }], details: {}, usage: u(20, 2) };
+		},
+	});
+	pi.registerCommand("probe-compact", {
+		handler: (_args, ctx) => new Promise((resolve, reject) => ctx.compact({ onComplete: resolve, onError: reject })),
+	});
+}
+`,
+		);
+		const settings = join(stub.agentDir, "settings.json");
+		writeFileSync(
+			settings,
+			JSON.stringify({ ...JSON.parse(readFileSync(settings, "utf8")), extensions: [probe], compaction: { keepRecentTokens: 1 } }),
+		);
+	});
+	after(async () => {
+		process.env = saved;
+		await stub.close();
+	});
+	beforeEach(async () => {
+		h = harness();
+		h.ctx.model = { provider: "stub", id: "echo" };
+		h.ctx.isProjectTrusted = () => false;
+		await h.emit("session_start", {});
+	});
+	afterEach(() => h.emit("session_shutdown", {}));
+	const agent = (params: any) => h.tools.get("agent").execute("a1", params, undefined, undefined, h.ctx);
+
+	it("counts its tool results', extensions' and compactions' usage, as its /session does", async () => {
+		const r = await agent({ description: "meter", prompt: "METER" });
+		assert.match(h.text(r), /^metered it\n\n\[Agent \w{6} completed after \d+s, 2 turns, ↑227 ↓25 tokens\./);
+		await agent({ description: "compact", prompt: "/probe-compact", resume: r.details.id });
+		assert.deepEqual(
+			h.usage.map((u) => [u.kind, u.provider, u.model, u.usage.input, u.usage.output]),
+			[
+				["subagent", "stub", "echo", 200, 20],
+				["subagent", "stub", "judge", 7, 3],
+				["subagent", "Tools", "summaries", 20, 2],
+				["subagent", "Tools", "summaries", 100, 10],
+			],
+		);
 	});
 });

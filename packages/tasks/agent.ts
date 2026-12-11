@@ -125,6 +125,12 @@ function addUsage(a: Usage, b: Partial<Usage> | undefined): Usage {
 	};
 }
 
+/**
+ * Where pi's `/session` puts usage no model is named for: what tools report
+ * on their results, and summaries. A subagent's lands in the same row.
+ */
+const UNATTRIBUTED = { provider: "Tools", model: "summaries" };
+
 const textOf = (content: unknown): string =>
 	Array.isArray(content)
 		? content
@@ -147,6 +153,7 @@ export class AgentRun {
 	turns = 0;
 	/** Tool calls started. */
 	tools = 0;
+	/** Everything the child's own `/session` counts: replies, tool results, compactions, extensions' records. */
 	usage: Usage = ZERO;
 	/** Usage by the model that served it, for the session's totals. */
 	byModel = new Map<string, { provider: string; model: string; usage: Usage }>();
@@ -187,6 +194,12 @@ export class AgentRun {
 		if (this.recent.length > 20) this.recent.shift();
 	}
 
+	private count(provider: string, model: string, usage: Partial<Usage>) {
+		this.usage = addUsage(this.usage, usage);
+		const key = `${provider}/${model}`;
+		this.byModel.set(key, { provider, model, usage: addUsage(this.byModel.get(key)?.usage ?? ZERO, usage) });
+	}
+
 	private event(e: any): void {
 		if (e.type === "tool_execution_start") {
 			const call = callSummary(e.toolName, e.args);
@@ -201,11 +214,7 @@ export class AgentRun {
 		} else if (e.type === "message_end" && e.message?.role === "assistant") {
 			const m = e.message;
 			this.turns++;
-			this.usage = addUsage(this.usage, m.usage);
-			const model = String(m.responseModel ?? m.model ?? "unknown");
-			const provider = String(m.provider ?? "unknown");
-			const key = `${provider}/${model}`;
-			this.byModel.set(key, { provider, model, usage: addUsage(this.byModel.get(key)?.usage ?? ZERO, m.usage) });
+			if (m.usage) this.count(String(m.provider ?? "unknown"), String(m.responseModel ?? m.model ?? "unknown"), m.usage);
 			const text = textOf(m.content).trim();
 			if (text) {
 				this.text = text;
@@ -218,6 +227,12 @@ export class AgentRun {
 				this.write(`! ${this.error}\n`);
 				this.note(`! ${oneLine(this.error, 200)}`);
 			}
+		} else if (e.type === "message_end" && e.message?.role === "toolResult" && e.message.usage) {
+			this.count(UNATTRIBUTED.provider, UNATTRIBUTED.model, e.message.usage);
+		} else if (e.type === "compaction_end" && e.result?.usage) {
+			this.count(UNATTRIBUTED.provider, UNATTRIBUTED.model, e.result.usage);
+		} else if (e.type === "entry_appended" && e.entry?.type === "usage" && e.entry.usage) {
+			this.count(String(e.entry.provider ?? "unknown"), String(e.entry.model ?? "unknown"), e.entry.usage);
 		} else if (e.type === "auto_retry_start") {
 			this.write(`! retrying: ${oneLine(String(e.errorMessage ?? ""), 200)}\n`);
 		} else return;

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.1]
+
+- A subagent's usage in the session's totals is what its own `/session` counts: its compactions and what its tools report (in `/session`'s `Tools/summaries` row), and usage its extensions record, not only its replies.
+
 ## [0.4.0]
 
 - Needs pi 1.8.0.
