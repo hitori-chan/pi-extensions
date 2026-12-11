@@ -234,7 +234,7 @@ function harness(
 		contextWindow: 16_000,
 		maxTokens: 8_000,
 	};
-	const mid = { ...small, id: "mid", contextWindow: 32_000, maxTokens: 32_000 };
+	const mid = { ...small, id: "mid", label: "preset", contextWindow: 32_000, maxTokens: 32_000 };
 	const models = [session, small, mid];
 
 	const channels = new Map<string, (data: unknown) => void>();
@@ -685,8 +685,15 @@ describe("goal loop", () => {
 			h.branch.push({ type: "usage", kind, timestamp: new Date().toISOString(), usage: { input, output, cacheRead: 0, cacheWrite: 0 } });
 		usage("subagent", 2_000, 50);
 		usage("goal", 90_000, 9_000);
+		// As in pi's footer: what tools report on their results, and summaries.
+		const used = (input: number, output: number) => ({ input, output, cacheRead: 0, cacheWrite: 0 });
+		const at = new Date().toISOString();
+		h.branch.push({ type: "message", message: { role: "toolResult", timestamp: Date.now(), usage: used(1_000, 100) } });
+		h.branch.push({ type: "message", message: { role: "toolResult", timestamp: Date.now() } });
+		h.branch.push({ type: "compaction", timestamp: at, usage: used(2_500, 300) });
+		h.branch.push({ type: "branch_summary", timestamp: at, usage: used(1_000, 100) });
 		await h.goal("");
-		assert.match(h.notes.at(-1)!, /0 evaluations · 0s · ↑16k ↓1\.3k tokens/);
+		assert.match(h.notes.at(-1)!, /0 evaluations · 0s · ↑20k ↓1\.8k tokens/);
 	});
 
 	it("drops the verdict when the goal is cleared while judging", async () => {
@@ -937,8 +944,13 @@ describe("/config", () => {
 		assert.deepEqual(file(), { theme: "dark", goal: { stallTurns: 5, checkinMinutes: 0, model: "cloud/small" } });
 		assert.equal(byId("stallTurns").value, "5");
 		assert.deepEqual(
-			byId("model").choices!().slice(0, 2).map((c) => c.value),
-			["", "local/big"],
+			byId("model").choices!().map((c) => [c.value, c.description]),
+			[
+				["", "The agent's own model (recommended)"],
+				["local/big", "200k context"],
+				["cloud/small", "16k context"],
+				["cloud/mid", "preset · 32k context"],
+			],
 		);
 
 		byId("stallTurns").set("3");

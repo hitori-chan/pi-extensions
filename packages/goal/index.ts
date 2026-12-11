@@ -311,9 +311,11 @@ export default function (pi: ExtensionAPI) {
 		for (const e of ctx.sessionManager.getBranch()) {
 			const at = e.type === "message" ? e.message.timestamp : Date.parse(e.timestamp);
 			if (at < from || at > to) continue;
-			if (e.type === "message" && e.message.role === "assistant") u = addUsage(u, usageOf(e.message.usage));
+			if (e.type === "message" && (e.message.role === "assistant" || e.message.role === "toolResult"))
+				u = addUsage(u, usageOf(e.message.usage));
 			// Usage that extensions record, such as subagents'; the evaluator's own is shown apart.
 			else if (e.type === "usage" && e.kind !== "goal") u = addUsage(u, usageOf(e.usage));
+			else if (e.type === "compaction" || e.type === "branch_summary") u = addUsage(u, usageOf(e.usage));
 		}
 		return `${usageText(u)} tokens`;
 	}
@@ -764,7 +766,10 @@ export default function (pi: ExtensionAPI) {
 						...models.map((m) => ({
 							value: `${m.provider}/${m.id}`,
 							label: `${m.provider}/${m.id}`,
-							description: m.contextWindow ? `${formatTokens(m.contextWindow)} context` : undefined,
+							description:
+								[m.label, m.contextWindow ? `${formatTokens(m.contextWindow)} context` : undefined]
+									.filter(Boolean)
+									.join(" · ") || undefined,
 						})),
 					];
 				},

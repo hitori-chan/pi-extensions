@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.1]
+
+- The evaluator model list in `/config` shows a model's label, such as `preset` or `hf cache`, as `/model` does since pi 1.9.0.
+- `/goal`'s token count includes what tools report on their results, compactions and branch summaries, as pi's footer does.
+
 ## [0.3.0]
 
 - Needs pi 1.8.0.
